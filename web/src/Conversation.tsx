@@ -212,50 +212,54 @@ export function Conversation({
     [cache, refresh, release, sessionId],
   );
 
-  async function send(
-    text: string,
-    files: File[],
-    admitDraft: () => void,
-  ): Promise<void> {
-    const claimed = claim(admitDraft);
-    if (claimed === null) throw new Error('A reply is in flight');
+  const send = useCallback(
+    async (
+      text: string,
+      files: File[],
+      admitDraft: () => void,
+    ): Promise<void> => {
+      const claimed = claim(admitDraft);
+      if (claimed === null) throw new Error('A reply is in flight');
 
-    const uploads = await Promise.allSettled(
-      files.map((file) =>
-        uploadAttachment(sessionId, file, claimed.abort.signal),
-      ),
-    );
-    const attachmentIds = uploads.flatMap((upload) =>
-      upload.status === 'fulfilled' ? [upload.value] : [],
-    );
-    const failed = uploads.find((upload) => upload.status === 'rejected');
-    if (failed !== undefined) {
-      await Promise.all(
-        attachmentIds.map((id) =>
-          discardAttachment(sessionId, id).catch(() => undefined),
+      const uploads = await Promise.allSettled(
+        files.map((file) =>
+          uploadAttachment(sessionId, file, claimed.abort.signal),
         ),
       );
-      release(claimed);
-      const caught: unknown = failed.reason;
-      if (!claimed.abort.signal.aborted) {
-        setError(errorMessage(caught, 'Could not upload image'));
+      const attachmentIds = uploads.flatMap((upload) =>
+        upload.status === 'fulfilled' ? [upload.value] : [],
+      );
+      const failed = uploads.find((upload) => upload.status === 'rejected');
+      if (failed !== undefined) {
+        await Promise.all(
+          attachmentIds.map((id) =>
+            discardAttachment(sessionId, id).catch(() => undefined),
+          ),
+        );
+        release(claimed);
+        const caught: unknown = failed.reason;
+        if (!claimed.abort.signal.aborted) {
+          setError(errorMessage(caught, 'Could not upload image'));
+        }
+        throw caught;
       }
-      throw caught;
-    }
 
-    await run(
-      {
-        kind: 'reply',
-        text,
-        ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
-      },
-      claimed,
-    );
-  }
+      await run(
+        {
+          kind: 'reply',
+          text,
+          ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+        },
+        claimed,
+      );
+    },
+    [claim, release, run, sessionId],
+  );
 
-  function stop(): void {
+  const activeAttemptId = query.data?.activeAttemptId ?? null;
+  const stop = useCallback((): void => {
     const claimed = operation.current;
-    const attemptId = claimed?.attemptId ?? query.data?.activeAttemptId;
+    const attemptId = claimed?.attemptId ?? activeAttemptId;
     if (claimed !== null && claimed.attemptId === '') {
       claimed.abort.abort();
       return;
@@ -264,7 +268,9 @@ export function Conversation({
     void cancelAttempt(sessionId, attemptId).catch((caught: unknown) => {
       setError(errorMessage(caught, 'Could not stop response'));
     });
-  }
+  }, [activeAttemptId, sessionId]);
+
+  const dismissError = useCallback(() => setError(null), []);
 
   const update = useCallback(
     async (
@@ -326,6 +332,10 @@ export function Conversation({
     }
   }, [cache, queryKey, sessionId]);
 
+  const handleLoadEarlier = useCallback(() => {
+    void loadEarlier();
+  }, [loadEarlier]);
+
   if (query.isPending)
     return <main className="empty-state">Loading conversation…</main>;
   if (query.data === undefined) return <main className="empty-state" />;
@@ -338,7 +348,7 @@ export function Conversation({
         positions={query.data.positions}
         hasMore={query.data.hasMore}
         loadingEarlier={loadingEarlier}
-        onLoadEarlier={() => void loadEarlier()}
+        onLoadEarlier={handleLoadEarlier}
         onReachLiveEdge={collapse}
         ttsConfigured={ttsConfigured}
         botName={botName}
@@ -353,7 +363,7 @@ export function Conversation({
         botName={botName}
         generating={busy}
         error={error}
-        onDismissError={() => setError(null)}
+        onDismissError={dismissError}
         onSend={send}
         onStop={stop}
       />

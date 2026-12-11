@@ -1,7 +1,8 @@
+/** Root settings, external dependencies, the published catalog, and providers. */
+
 import { createModels, InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { radiusProvider } from '@earendil-works/pi-ai/providers/all';
 import { providerConnection } from '../credentials.js';
-/** Root settings, external dependencies, the published catalog, and providers. */
 
 import type {
   PresetList,
@@ -32,18 +33,10 @@ export function registerSettingsRoutes(
 
   app.put('/api/settings', async (request) => {
     const body = authoredDocumentWriteSchema.parse(request.body);
-    const current = await ctx.authored.readConfig();
-    const revision = await ctx.authored.writeConfig(
-      {
-        ...body.value,
-        mcpServers: current.value.mcpServers,
-        memoryServers: current.value.memoryServers,
-        dockerContainers: current.value.dockerContainers,
-      },
+    const { revision, timezone } = await ctx.authored.writeSettings(
+      body.value,
       body.expectedRevision,
     );
-    const timezone = (await ctx.authored.readConfig()).value.application
-      .timezone;
     ctx.cron.wake(timezone);
     return { revision };
   });

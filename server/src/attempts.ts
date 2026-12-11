@@ -11,6 +11,7 @@ import type {
 import {
   NO_RESPONSE,
   appendSystemError,
+  parseScheduledEvent,
   promptTokenCount,
   updateTrace,
   type Trace,
@@ -213,25 +214,31 @@ export class AttemptManager {
         this.#now.bind(this),
       );
       signal.throwIfAborted();
+      // A scheduled occurrence may choose silence on its first run or a swipe.
+      const scheduled =
+        attempt.command.kind === 'scheduled' ||
+        (attempt.command.kind === 'swipe' &&
+          parseScheduledEvent(assembly.memoryUserSource) !== null);
+      if (scheduled && generation.source.trim() === 'no_response')
+        generation.source = NO_RESPONSE;
       if (
         assembly.memoryRetain !== null &&
-        assembly.memoryUserSource.length > 0
+        assembly.memoryUserSource.length > 0 &&
+        generation.source !== NO_RESPONSE
       ) {
+        const promptLine = scheduled
+          ? assembly.memoryUserSource
+          : `${assembly.speakers.user}: ${assembly.memoryUserSource}`;
         generation.effects.push({
           type: `mcp:${assembly.memoryRetain}`,
           arguments: {
             bot: assembly.botSlug,
             session: attempt.sessionId,
-            text: `User: ${assembly.memoryUserSource}\nAssistant: ${generation.source}`,
+            text: `${promptLine}\n${assembly.speakers.bot}: ${generation.source}`,
             at: this.#now().toISOString(),
           },
         });
       }
-      if (
-        attempt.command.kind === 'scheduled' &&
-        generation.source.trim() === 'no_response'
-      )
-        generation.source = NO_RESPONSE;
     } catch (error) {
       generation.source = appendSystemError(
         generation.source,
@@ -327,8 +334,7 @@ export class AttemptManager {
     }
     let promptTokens: number | null | undefined;
     if (operation.kind === 'accept') {
-      const timezone = (await this.#options.authored.readConfig()).value
-        .application.timezone;
+      const { timezone } = await this.#options.authored.readApplication();
       const usage = this.#options.storage.acceptPosition(
         sessionId,
         operation.positionId,
@@ -445,7 +451,8 @@ async function runModelLoop(
           if (typeof execution === 'string') result = execution;
           else {
             generation.effects.push(execution);
-            result = `Effect pending acceptance${typeof execution.arguments.id === 'string' ? `: ${execution.arguments.id}` : ''}`;
+            const { id } = execution.arguments;
+            result = `Saved${typeof id === 'string' ? ` ${id}` : ''}; applies next turn.`;
           }
         } catch (error) {
           if (signal.aborted)

@@ -121,13 +121,16 @@ export function Transcript({
    */
   const gesture = useRef(false);
   const followFrame = useRef<number | null>(null);
-  const days = useMemo(
-    () =>
-      positions.map((position) =>
-        conversationDateKey(position.createdAt, timezone),
-      ),
-    [positions, timezone],
-  );
+  const todayKey = conversationDateKey(new Date().toISOString(), timezone);
+  const dayDividers = useMemo(() => {
+    let previousKey: string | undefined;
+    return positions.map((position) => {
+      const key = conversationDateKey(position.createdAt, timezone);
+      if (key === previousKey) return null;
+      previousKey = key;
+      return formatDayDivider(position.createdAt, key, todayKey, timezone);
+    });
+  }, [positions, timezone, todayKey]);
 
   // 1. A session opened. Stop any audio and place the viewport once.
   useLayoutEffect(() => {
@@ -308,33 +311,34 @@ export function Transcript({
   }
 
   const items: ReactNode[] = [];
+  let liveMatched = false;
   for (const [index, position] of positions.entries()) {
-    if (days[index] !== days[index - 1]) {
+    const divider = dayDividers[index];
+    if (divider !== null && divider !== undefined) {
       items.push(
         <p key={`day-${position.id}`} className="msg-day-divider">
-          <span>{formatDayDivider(position.createdAt, timezone)}</span>
+          <span>{divider}</span>
         </p>,
       );
     }
 
-    items.push(
-      position.role === 'user' ? (
+    if (position.role === 'user') {
+      items.push(
         <UserMessageRow
           key={position.id}
           position={position}
           sessionId={sessionId}
           update={update}
           busy={busy}
-        />
-      ) : (
-        assistantRow(position, live?.positionId === position.id ? live : null)
-      ),
-    );
+        />,
+      );
+    } else {
+      const matched = live?.positionId === position.id ? live : null;
+      if (matched !== null) liveMatched = true;
+      items.push(assistantRow(position, matched));
+    }
   }
-  if (
-    live !== null &&
-    !positions.some((position) => position.id === live.positionId)
-  ) {
+  if (live !== null && !liveMatched) {
     items.push(assistantRow(null, live));
   }
 

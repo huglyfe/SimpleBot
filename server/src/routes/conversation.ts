@@ -56,6 +56,18 @@ export function registerConversationRoutes(
     },
   );
 
+  app.delete(
+    '/api/sessions/:sessionId/todos/:todoId',
+    async (request, reply) => {
+      const { sessionId, todoId } = request.params as {
+        sessionId: string;
+        todoId: string;
+      };
+      ctx.storage.removeTodo(sessionId, todoId, ctx.now().toISOString());
+      return reply.code(204).send();
+    },
+  );
+
   app.put('/api/sessions/:sessionId/variables', async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
     const { name, value, previousName } = variableWriteSchema.parse(
@@ -86,8 +98,7 @@ export function registerConversationRoutes(
   app.put('/api/sessions/:sessionId/schedules', async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
     const body = scheduleWriteSchema.parse(request.body);
-    const timezone = (await ctx.authored.readConfig()).value.application
-      .timezone;
+    const { timezone } = await ctx.authored.readApplication();
     ctx.storage.putSchedule(
       {
         ...body,
@@ -113,8 +124,7 @@ export function registerConversationRoutes(
         scheduleId,
         ctx.now().toISOString(),
       );
-      const timezone = (await ctx.authored.readConfig()).value.application
-        .timezone;
+      const { timezone } = await ctx.authored.readApplication();
       ctx.cron.wake(timezone);
       return reply.code(204).send();
     },

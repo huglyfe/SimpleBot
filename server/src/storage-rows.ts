@@ -9,15 +9,13 @@ import type Database from 'better-sqlite3';
 import { Cron } from 'croner';
 import { z } from 'zod';
 import {
-  unknownRecordSchema,
   attachmentSchema,
-  committedLeafSchema,
-  storedVariantSchema,
   type CommittedLeaf,
   type MessagePosition,
   type ScheduleWrite,
   type StoredVariant,
-  traceSchema,
+  type Trace,
+  type Usage,
 } from '@simplebot/shared';
 
 import { StorageConflictError } from './storage-errors.js';
@@ -155,17 +153,16 @@ export function decodePositions(
       variantCount: row.variant_count,
       variant: {
         ...position.variant,
-        trace: traceSchema.parse(
-          JSON.parse(required(row.trace_json, 'variant trace')),
-        ),
+        trace: JSON.parse(required(row.trace_json, 'variant trace')) as Trace,
         effects: (effectsByVariant.get(position.variant.id) ?? []).map(
           (effect) => ({
             id: effect.id,
             ordinal: effect.ordinal,
             type: effect.type,
-            arguments: unknownRecordSchema.parse(
-              JSON.parse(effect.arguments_json),
-            ),
+            arguments: JSON.parse(effect.arguments_json) as Record<
+              string,
+              unknown
+            >,
             state: effect.state,
             result: effect.result,
           }),
@@ -206,9 +203,9 @@ export function decodeContextPositions(
             source: required(row.variant_source, 'variant source'),
             provider: required(row.provider, 'variant provider'),
             model: required(row.model, 'variant model'),
-            usage: storedVariantSchema.shape.usage.parse(
-              JSON.parse(required(row.usage_json, 'variant usage')),
-            ),
+            usage: JSON.parse(
+              required(row.usage_json, 'variant usage'),
+            ) as (Usage | null)[],
             createdAt: required(row.variant_created_at, 'variant created at'),
           },
           createdAt: row.position_created_at,
@@ -219,27 +216,23 @@ export function decodeContextPositions(
 /** Read helpers use the owning storage connection. */
 export type Prepare = (sql: string) => Database.Statement;
 
-/** `?, ?, ?` for an IN list. */
-export function placeholders(values: readonly unknown[]): string {
-  return values.map(() => '?').join(', ');
-}
-
 export function required<T>(value: T | null, name: string): T {
   if (value === null) throw new Error(`Corrupt ${name}`);
   return value;
 }
 
 export function decodeLeaf(row: SessionLeafRow): CommittedLeaf {
-  return committedLeafSchema.parse({
+  if (row.state !== 'committed') throw new Error('Corrupt leaf state');
+  return {
     id: row.id,
     startOrdinal: row.start_ordinal,
     endOrdinal: row.end_ordinal,
     triggerPositionId: row.trigger_position_id,
-    state: row.state,
-    summary: row.summary,
-    summaryOutcome: row.summary_outcome,
+    state: 'committed',
+    summary: required(row.summary, 'leaf summary'),
+    summaryOutcome: required(row.summary_outcome, 'leaf summary outcome'),
     createdAt: row.created_at,
-  });
+  };
 }
 
 function decodeAttachment(row: AttachmentRow): StoredAttachment {

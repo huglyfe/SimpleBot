@@ -559,7 +559,7 @@ describe('Transcript', () => {
         role: 'user',
         source: [
           '<scheduled_event name="Nightly check-in" ran_at="2026-08-14T21:00:00.000Z">',
-          'Ask how the day went &amp; what tomorrow holds.',
+          'Ask how the day went & what tomorrow holds.',
           '</scheduled_event>',
         ].join('\n'),
         attachments: [],
@@ -569,9 +569,8 @@ describe('Transcript', () => {
     const row = document.querySelector('.msg-row.is-scheduled');
     expect(row).not.toBeNull();
     // The stored element is what the model answered; the transcript shows the
-    // occurrence and its prompt, with no markup and no escaped entities.
+    // occurrence and its prompt, with no markup.
     expect(row?.textContent).not.toContain('scheduled_event');
-    expect(row?.textContent).not.toContain('&amp;');
     expect(screen.getByText('Nightly check-in')).toBeInTheDocument();
     expect(
       screen.getByText('Ask how the day went & what tomorrow holds.'),

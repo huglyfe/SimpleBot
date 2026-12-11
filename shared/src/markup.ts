@@ -21,13 +21,14 @@ export const INTERRUPTED_ERROR =
 /** An error detail longer than this is the provider being noisy, not useful. */
 const MAX_ERROR_DETAIL = 2_000;
 
-const SYSTEM_ERROR = /(?:\n)?<system_error>([\s\S]*)<\/system_error>\s*$/u;
+const SYSTEM_ERROR =
+  /(?:\n)?<system_error>((?:(?!<system_error>)[\s\S])*)<\/system_error>\s*$/u;
 
 const SCHEDULED_EVENT =
   /^<scheduled_event name="(?<name>[^"]*)" ran_at="(?<ranAt>[^"]*)">\n(?<prompt>[\s\S]*)\n<\/scheduled_event>$/u;
 
 /** Text-position escape: the three characters that could otherwise open a tag. */
-export function escapeText(source: string): string {
+function escapeText(source: string): string {
   return source
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -92,7 +93,7 @@ export function scheduledEventSource(input: {
 }): string {
   return [
     `<scheduled_event name="${escapeAttribute(input.name)}" ran_at="${input.ranAt}">`,
-    escapeText(input.prompt),
+    input.prompt,
     '</scheduled_event>',
   ].join('\n');
 }
@@ -113,6 +114,6 @@ export function parseScheduledEvent(
   return {
     name: unescapeMarkup(name),
     ranAt,
-    prompt: unescapeMarkup(prompt),
+    prompt,
   };
 }

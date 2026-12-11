@@ -27,22 +27,26 @@ export const todoUpdateSchema = z
     title: fields.title.optional(),
     due: fields.due.optional(),
     note: fields.note.optional(),
-    status: z.enum(['open', 'done', 'missed', 'dropped']).optional(),
   })
   .refine((value) => Object.keys(value).length > 1, 'Supply a change');
+
+export const todoCloseSchema = z.strictObject({ id: z.uuid() });
 
 export type Todo = z.infer<typeof todoSchema>;
 export type TodoCreate = z.infer<typeof todoCreateSchema>;
 export type TodoUpdate = z.infer<typeof todoUpdateSchema>;
 
-/** Deadlines are civil times in the application timezone, never UTC instants. */
+/**
+ * `due tomorrow, 2026-10-23 15:45`: a civil time in the application timezone,
+ * never a UTC instant. The engine always uses 24-hour time; the 12-hour form is
+ * a WebUI display preference.
+ */
 export function formatTodoDue(
-  due: string | null,
+  due: string,
   timezone: string,
   now: Date,
   clockFormat: ClockFormat = '24',
 ): string {
-  if (due === null) return 'No deadline';
   const localNow = localDateTime(now, timezone);
   const date = due.slice(0, 10);
   const days = Math.round(
@@ -59,5 +63,26 @@ export function formatTodoDue(
           ? 'due tomorrow'
           : `due in ${String(days)} days`;
   // UTC here formats the authored clock fields without shifting them.
-  return `${date} ${formatClockTime(new Date(`${due}Z`), 'UTC', clockFormat)} (${relative})`;
+  return `${relative}, ${date} ${formatClockTime(new Date(`${due}Z`), 'UTC', clockFormat)}`;
+}
+
+/**
+ * One plain line per to-do, `- Title (due …) [id]`, with any note indented
+ * beneath; empty text for an empty list. Shared by `{{todos}}` and the list
+ * tool so the model sees one format.
+ */
+export function formatTodos(
+  todos: readonly Todo[],
+  timezone: string,
+  now: Date,
+): string {
+  return todos
+    .map((todo) => {
+      const due =
+        todo.due === null ? '' : ` (${formatTodoDue(todo.due, timezone, now)})`;
+      const title = todo.title.replaceAll(/\s+/gu, ' ');
+      const note = todo.note.trim().replaceAll(/\r\n?/gu, '\n');
+      return `- ${title}${due} [${todo.id}]${note === '' ? '' : `\n${note.replaceAll(/^/gmu, '  ')}`}`;
+    })
+    .join('\n');
 }

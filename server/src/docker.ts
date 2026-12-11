@@ -22,12 +22,25 @@ export interface DockerLimits {
   maxOutputChars: number;
 }
 
+type DockerFileTool = Omit<
+  (typeof FILE_TOOLS)[number],
+  'name' | 'description'
+> & {
+  operation: (typeof FILE_TOOLS)[number]['name'];
+  dependency: string;
+  name: string;
+  description: string;
+  available: boolean;
+};
+
 /** Configured containers attached to once, and the subset this process started. */
 export class DockerResources {
   readonly statuses: readonly DockerStatus[];
   readonly #executable: string;
   readonly #targets: ReadonlyMap<string, string>;
   readonly #started: Set<string>;
+  readonly #fileTools: readonly DockerFileTool[];
+  readonly #fileToolsByName: ReadonlyMap<string, DockerFileTool>;
   #closed = false;
 
   constructor(
@@ -40,10 +53,7 @@ export class DockerResources {
     this.#targets = targets;
     this.#started = new Set(started);
     this.statuses = statuses;
-  }
-
-  fileTools() {
-    return this.statuses.flatMap((status) =>
+    this.#fileTools = statuses.flatMap((status) =>
       FILE_TOOLS.map((tool) => ({
         ...tool,
         operation: tool.name,
@@ -55,6 +65,15 @@ export class DockerResources {
           : tool.description,
       })),
     );
+    this.#fileToolsByName = new Map(
+      this.#fileTools
+        .filter((tool) => tool.available)
+        .map((tool) => [tool.name, tool]),
+    );
+  }
+
+  fileTools() {
+    return this.#fileTools;
   }
 
   async callFile(
@@ -63,9 +82,7 @@ export class DockerResources {
     limits: DockerLimits,
     signal: AbortSignal,
   ): Promise<string> {
-    const tool = this.fileTools().find(
-      (tool) => tool.name === name && tool.available,
-    );
+    const tool = this.#fileToolsByName.get(name);
     const id =
       tool === undefined ? undefined : this.#targets.get(tool.dependency);
     if (tool === undefined || id === undefined || this.#closed)

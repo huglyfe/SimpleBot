@@ -1,6 +1,6 @@
 {
   "name": "@simplebot/server",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0-alpha.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,15 +10,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.6.0",
-    "@fastify/static": "10.1.12",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@fastify/static": "11.0.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@simplebot/shared": "workspace:*",
     "better-sqlite3": "13.2.0",
     "croner": "11.0.1",
     "fastify": "5.12.8",
-    "fs-native-extensions": "1.5.4",
+    "fs-native-extensions": "1.6.0",
     "re2js": "2.10.0",
     "typebox": "1.4.7",
     "yaml": "2.9.1",

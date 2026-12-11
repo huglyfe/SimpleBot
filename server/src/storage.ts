@@ -3,19 +3,20 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type Database from 'better-sqlite3';
-import { openDatabase } from './database.js';
+import { cachedStatements, openDatabase } from './database.js';
 import { acquireRuntimeOwnership } from './runtime-ownership.js';
 import {
   MAX_TODOS,
   scheduleWriteSchema,
+  todoCloseSchema,
   todoSchema,
   todoUpdateSchema,
   type Todo,
   type TodoUpdate,
   INTERRUPTED_ERROR,
+  NO_RESPONSE,
   appendSystemError,
   unknownRecordSchema,
-  usageSchema,
   type CommittedLeaf,
   type MessagePosition,
   type ScheduleWrite,
@@ -41,7 +42,6 @@ import {
   decodeSchedule,
   inspectImage,
   nextCronRun,
-  placeholders,
   sessionDisplayTitleSql,
   type AttachmentRow,
   type EffectRow,
@@ -91,6 +91,13 @@ export interface StoredSession {
 }
 
 /** The transcript target stored by admission. */
+/** One selected canonical turn a summary call covers; images by filename. */
+export interface SummaryTurn {
+  speaker: 'user' | 'bot';
+  text: string;
+  images: readonly string[];
+}
+
 export type TurnTarget =
   | { kind: 'reply'; source: string; attachmentIds?: readonly string[] }
   | { kind: 'swipe'; positionId: string };
@@ -252,6 +259,7 @@ export class Storage {
     releaseOwnership: () => void,
   ) {
     this.#database = database;
+    this.statements = cachedStatements(database);
     this.#attachmentDirectory = attachmentDirectory;
     this.#releaseOwnership = releaseOwnership;
   }
@@ -262,7 +270,7 @@ export class Storage {
   }
 
   /** Search reads through the same SQLite connection as conversation writes. */
-  readonly statements: Prepare = (sql) => this.#database.prepare(sql);
+  readonly statements: Prepare;
 
   close(): void {
     if (!this.#database.open) return;
@@ -421,6 +429,14 @@ export class Storage {
     }));
   }
 
+  hasSessionUsingPreset(presetSlug: string): boolean {
+    return (
+      this.statements(
+        `SELECT 1 FROM sessions WHERE preset_slug = ? LIMIT 1`,
+      ).get(presetSlug) !== undefined
+    );
+  }
+
   setSessionTitle(sessionId: string, title: string, now: string): void {
     const result = this.statements(
       `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`,
@@ -461,9 +477,9 @@ export class Storage {
     const discarded = this.statements(
       `DELETE FROM attachments
        WHERE session_id = ? AND position_id IS NULL
-         AND id IN (${placeholders(ids)})
+         AND id IN (SELECT value FROM json_each(?))
        RETURNING storage_key`,
-    ).all(sessionId, ...ids) as { storage_key: string }[];
+    ).all(sessionId, JSON.stringify(ids)) as { storage_key: string }[];
     await this.#unlinkAttachments(discarded.map((row) => row.storage_key));
   }
 
@@ -642,8 +658,8 @@ export class Storage {
       const attached = this.statements(
         `UPDATE attachments SET position_id = ?
          WHERE session_id = ? AND position_id IS NULL
-           AND id IN (${placeholders(attachmentIds)})`,
-      ).run(userPositionId, sessionId, ...attachmentIds);
+           AND id IN (SELECT value FROM json_each(?))`,
+      ).run(userPositionId, sessionId, JSON.stringify(attachmentIds));
       if (attached.changes !== attachmentIds.length) {
         throw new StorageConflictError('Attachment is unavailable');
       }
@@ -794,11 +810,7 @@ export class Storage {
       if (selected === undefined)
         throw new StorageConflictError('Position cannot be accepted');
       const usage =
-        usageSchema
-          .nullable()
-          .array()
-          .parse(JSON.parse(selected.usage_json))
-          .at(-1) ?? null;
+        (JSON.parse(selected.usage_json) as (Usage | null)[]).at(-1) ?? null;
       this.statements(
         `UPDATE message_positions SET locked_at = ? WHERE id = ?`,
       ).run(now, positionId);
@@ -835,6 +847,7 @@ export class Storage {
         ![
           'todo_add',
           'todo_update',
+          'todo_close',
           'variable_set',
           'variable_delete',
           'schedule_set',
@@ -889,6 +902,10 @@ export class Storage {
           } else if (effect.type === 'todo_update') {
             this.updateTodo(sessionId, todoUpdateSchema.parse(arguments_), now);
             this.#completeEffect(effect.id, 'applied', 'Updated to-do', now);
+          } else if (effect.type === 'todo_close') {
+            const { id } = todoCloseSchema.parse(arguments_);
+            this.removeTodo(sessionId, id, now);
+            this.#completeEffect(effect.id, 'applied', 'Closed to-do', now);
           } else if (effect.type === 'schedule_set') {
             const schedule = scheduleWriteSchema.parse(arguments_);
             this.putSchedule(
@@ -934,24 +951,36 @@ export class Storage {
     this.#database.transaction(() => {
       if (this.sessionIdentity(sessionId) === null)
         throw new StorageNotFoundError('Session not found');
-      const current = this.sessionVariables(sessionId);
       if (previousName !== undefined && previousName !== name) {
-        if (!Object.hasOwn(current, previousName))
-          throw new StorageNotFoundError('Variable not found');
-        if (Object.hasOwn(current, name))
+        const hasPrevious =
+          this.statements(
+            `SELECT 1 FROM session_variables WHERE session_id = ? AND name = ?`,
+          ).get(sessionId, previousName) !== undefined;
+        if (!hasPrevious) throw new StorageNotFoundError('Variable not found');
+        const hasTarget =
+          this.statements(
+            `SELECT 1 FROM session_variables WHERE session_id = ? AND name = ?`,
+          ).get(sessionId, name) !== undefined;
+        if (hasTarget)
           throw new StorageConflictError('Variable name already exists');
         this.statements(
           `UPDATE session_variables SET name = ?, value = ?
            WHERE session_id = ? AND name = ?`,
         ).run(name, value, sessionId, previousName);
       } else {
-        if (
-          !Object.hasOwn(current, name) &&
-          Object.keys(current).length >= MAX_VARIABLES_PER_SESSION
-        )
-          throw new StorageConflictError(
-            `Variable limit of ${String(MAX_VARIABLES_PER_SESSION)} reached`,
-          );
+        const exists =
+          this.statements(
+            `SELECT 1 FROM session_variables WHERE session_id = ? AND name = ?`,
+          ).get(sessionId, name) !== undefined;
+        if (!exists) {
+          const { count } = this.statements(
+            `SELECT COUNT(*) AS count FROM session_variables WHERE session_id = ?`,
+          ).get(sessionId) as { count: number };
+          if (count >= MAX_VARIABLES_PER_SESSION)
+            throw new StorageConflictError(
+              `Variable limit of ${String(MAX_VARIABLES_PER_SESSION)} reached`,
+            );
+        }
         this.statements(
           `INSERT INTO session_variables (session_id, name, value) VALUES (?, ?, ?)
            ON CONFLICT(session_id, name) DO UPDATE SET value = excluded.value`,
@@ -981,7 +1010,10 @@ export class Storage {
     this.#database.transaction(() => {
       if (this.sessionIdentity(sessionId) === null)
         throw new StorageNotFoundError('Session not found');
-      if (this.listTodos(sessionId).length >= MAX_TODOS)
+      const { count } = this.statements(
+        `SELECT COUNT(*) AS count FROM session_todos WHERE session_id = ?`,
+      ).get(sessionId) as { count: number };
+      if (count >= MAX_TODOS)
         throw new StorageConflictError(
           `To-do limit of ${String(MAX_TODOS)} reached`,
         );
@@ -994,26 +1026,32 @@ export class Storage {
 
   updateTodo(sessionId: string, update: TodoUpdate, now: string): void {
     this.#database.transaction(() => {
-      const current = this.listTodos(sessionId).find(
-        (todo) => todo.id === update.id,
-      );
+      const current = this.statements(
+        `SELECT id, title, due, note FROM session_todos WHERE session_id = ? AND id = ?`,
+      ).get(sessionId, update.id) as Todo | undefined;
       if (current === undefined)
         throw new StorageNotFoundError('To-do not found');
-      if (update.status !== undefined && update.status !== 'open') {
-        this.statements(
-          'DELETE FROM session_todos WHERE session_id = ? AND id = ?',
-        ).run(sessionId, update.id);
-      } else {
-        this.statements(
-          `UPDATE session_todos SET title = ?, due = ?, note = ? WHERE session_id = ? AND id = ?`,
-        ).run(
-          update.title ?? current.title,
-          update.due === undefined ? current.due : update.due,
-          update.note ?? current.note,
-          sessionId,
-          update.id,
-        );
-      }
+      this.statements(
+        `UPDATE session_todos SET title = ?, due = ?, note = ? WHERE session_id = ? AND id = ?`,
+      ).run(
+        update.title ?? current.title,
+        update.due === undefined ? current.due : update.due,
+        update.note ?? current.note,
+        sessionId,
+        update.id,
+      );
+      this.#touch(sessionId, now);
+    })();
+  }
+
+  /** Closed or deleted, a to-do leaves the list; nothing is archived. */
+  removeTodo(sessionId: string, id: string, now: string): void {
+    this.#database.transaction(() => {
+      const result = this.statements(
+        'DELETE FROM session_todos WHERE session_id = ? AND id = ?',
+      ).run(sessionId, id);
+      if (result.changes === 0)
+        throw new StorageNotFoundError('To-do not found');
       this.#touch(sessionId, now);
     })();
   }
@@ -1223,22 +1261,28 @@ export class Storage {
         v.created_at AS variant_created_at
         ${
           inspect
-            ? `, (SELECT COUNT(*) FROM message_variants w
-          WHERE w.position_id = p.id AND w.ordinal < v.ordinal) AS variant_index,
-        (SELECT COUNT(*) FROM message_variants w
-          WHERE w.position_id = p.id) AS variant_count`
+            ? `, CASE WHEN p.role = 'assistant' THEN (SELECT COUNT(*) FROM message_variants w
+          WHERE w.position_id = p.id AND w.ordinal < v.ordinal) ELSE 0 END AS variant_index,
+        CASE WHEN p.role = 'assistant' THEN (SELECT COUNT(*) FROM message_variants w
+          WHERE w.position_id = p.id) ELSE 0 END AS variant_count`
             : ''
         }
       FROM message_positions p
       LEFT JOIN message_variants v ON v.id = p.selected_variant_id
       ${scope}`,
     ).all(...parameters) as PositionVariantRow[];
-    const attachments = this.statements(
-      `SELECT id, position_id, storage_key, filename, mime_type, byte_size, width, height
-       FROM attachments WHERE session_id = ? AND position_id IN (
-         SELECT p.id FROM message_positions p ${scope}
-       ) ORDER BY rowid`,
-    ).all(sessionId, ...parameters) as AttachmentRow[];
+    const userPositionIds = rows.flatMap((row) =>
+      row.role === 'user' ? [row.position_id] : [],
+    );
+    const attachments =
+      userPositionIds.length === 0
+        ? []
+        : (this.statements(
+            `SELECT id, position_id, storage_key, filename, mime_type, byte_size, width, height
+             FROM attachments
+             WHERE session_id = ? AND position_id IN (SELECT value FROM json_each(?))
+             ORDER BY rowid`,
+          ).all(sessionId, JSON.stringify(userPositionIds)) as AttachmentRow[]);
     if (!inspect)
       return {
         positions: decodeContextPositions(rows, attachments),
@@ -1256,9 +1300,9 @@ export class Storage {
         : (this.statements(
             `SELECT id, variant_id, ordinal, type, arguments_json, state, result
              FROM effects
-             WHERE session_id = ? AND variant_id IN (${placeholders(variantIds)})
+             WHERE session_id = ? AND variant_id IN (SELECT value FROM json_each(?))
              ORDER BY position_id, ordinal`,
-          ).all(sessionId, ...variantIds) as EffectRow[]);
+          ).all(sessionId, JSON.stringify(variantIds)) as EffectRow[]);
     return decodePositions(rows, effects, attachments);
   }
 
@@ -1325,8 +1369,8 @@ export class Storage {
         positionIds.length === 0
           ? []
           : this.#positions(input.sessionId, {
-              where: `p.id IN (${placeholders(positionIds)})`,
-              parameters: positionIds,
+              where: 'p.id IN (SELECT value FROM json_each(?))',
+              parameters: [JSON.stringify(positionIds)],
             }),
     }))();
   }
@@ -1345,12 +1389,8 @@ export class Storage {
       if (range === null) return null;
       const { triggerPositionId, priorLeafId, startOrdinal, endOrdinal } =
         range;
-      const source = this.#rangeSource(
-        input.sessionId,
-        startOrdinal,
-        endOrdinal,
-      );
-      if (source.length === 0) return null;
+      const turns = this.#rangeTurns(input.sessionId, startOrdinal, endOrdinal);
+      if (turns.length === 0) return null;
       const id = randomUUID();
       this.statements(
         `INSERT INTO leaves (
@@ -1366,7 +1406,7 @@ export class Storage {
         triggerPositionId,
         input.now,
       );
-      return { id, ...range, source };
+      return { id, ...range, turns };
     })();
   }
 
@@ -1387,11 +1427,7 @@ export class Storage {
       if (row === undefined)
         throw new StorageNotFoundError('Committed leaf not found');
       return {
-        source: this.#rangeSource(
-          sessionId,
-          row.start_ordinal,
-          row.end_ordinal,
-        ),
+        turns: this.#rangeTurns(sessionId, row.start_ordinal, row.end_ordinal),
         priorLeafId: row.prior_leaf_id,
         triggerPositionId: row.trigger_position_id,
       };
@@ -1425,12 +1461,12 @@ export class Storage {
     })();
   }
 
-  /** Summary-call input for selected canonical content in an ordinal range. */
-  #rangeSource(
+  /** Selected canonical turns in an ordinal range, for one summary call. */
+  #rangeTurns(
     sessionId: string,
     startOrdinal: number,
     endOrdinal: number,
-  ): string {
+  ): SummaryTurn[] {
     return this.#positions(
       sessionId,
       {
@@ -1438,20 +1474,20 @@ export class Storage {
         parameters: [startOrdinal, endOrdinal],
       },
       false,
-    )
-      .positions.map((position) => {
-        if (position.role === 'user') {
-          const images = position.attachments
-            .map((attachment) => `[Image attachment: ${attachment.filename}]`)
-            .join('\n');
-          return `User:\n${position.source}${images.length === 0 ? '' : `\n${images}`}`;
-        }
-        return position.variant.source.trim() === ''
-          ? ''
-          : `Assistant:\n${position.variant.source}`;
-      })
-      .filter(Boolean)
-      .join('\n\n');
+    ).positions.flatMap((position): SummaryTurn[] => {
+      if (position.role === 'user')
+        return [
+          {
+            speaker: 'user',
+            text: position.source,
+            images: position.attachments.map(({ filename }) => filename),
+          },
+        ];
+      const text = position.variant.source;
+      return text.trim() === '' || text === NO_RESPONSE
+        ? []
+        : [{ speaker: 'bot', text, images: [] }];
+    });
   }
 
   /** One prior summary, for continuity anchoring. */
@@ -1551,7 +1587,7 @@ export class Storage {
     const usages =
       latest === undefined
         ? []
-        : usageSchema.nullable().array().parse(JSON.parse(latest.usage_json));
+        : (JSON.parse(latest.usage_json) as (Usage | null)[]);
     const compactRange = this.#prospectiveCompactionRange(
       sessionId,
       liveTailExchanges,

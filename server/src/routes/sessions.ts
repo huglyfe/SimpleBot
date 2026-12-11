@@ -22,7 +22,10 @@ export function registerSessionRoutes(
   ctx: RouteContext,
 ): void {
   app.get('/api/bootstrap', async (): Promise<Bootstrap> => {
-    const bots = await ctx.authored.listBots();
+    const [bots, { value: config }] = await Promise.all([
+      ctx.authored.listBots(),
+      ctx.authored.readConfig(),
+    ]);
     const sessions = ctx.storage.listSessions();
     const known = new Set(bots.map((bot) => bot.slug));
     for (const { botSlug } of sessions) {
@@ -30,7 +33,6 @@ export function registerSessionRoutes(
       known.add(botSlug);
       bots.push({ slug: botSlug, name: botSlug, avatarUrl: null });
     }
-    const { value: config } = await ctx.authored.readConfig();
     return {
       version: VERSION,
       ttsConfigured: config.tts !== null,

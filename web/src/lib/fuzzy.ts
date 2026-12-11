@@ -8,9 +8,7 @@ function normalize(value: string): string {
     .trim();
 }
 
-function score(query: string, candidate: string): number | null {
-  const needle = normalize(query);
-  const haystack = normalize(candidate);
+function scoreNormalized(needle: string, haystack: string): number | null {
   if (haystack === needle) return 1000;
   if (haystack.startsWith(needle)) return 800 - Math.min(haystack.length, 99);
   const wordIndex = ` ${haystack}`.indexOf(` ${needle}`);
@@ -39,27 +37,29 @@ export function filterFuzzy<T>(
   const tokens = normalize(query).split(' ').filter(Boolean);
   if (tokens.length === 0) return [...items];
 
-  return items
-    .map((item, index) => {
-      const text = searchableText(item);
-      const fields = typeof text === 'string' ? [text] : text;
-      const scores = tokens.map((token) => {
-        const matches = fields
-          .map((field) => score(token, field))
-          .filter((value) => value !== null);
-        return matches.length ? Math.max(...matches) : null;
-      });
-      if (scores.some((value) => value === null)) return null;
-      return {
-        item,
-        index,
-        score: scores.reduce<number>((total, value) => total + (value ?? 0), 0),
-      };
-    })
-    .filter(
-      (match): match is { item: T; index: number; score: number } =>
-        match !== null,
-    )
+  const matches: { item: T; index: number; score: number }[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index] as T;
+    const text = searchableText(item);
+    const fields =
+      typeof text === 'string' ? [normalize(text)] : text.map(normalize);
+    let total = 0;
+    let matchedAll = true;
+    for (const token of tokens) {
+      let best = -Infinity;
+      for (const field of fields) {
+        const value = scoreNormalized(token, field);
+        if (value !== null && value > best) best = value;
+      }
+      if (best === -Infinity) {
+        matchedAll = false;
+        break;
+      }
+      total += best;
+    }
+    if (matchedAll) matches.push({ item, index, score: total });
+  }
+  return matches
     .sort((left, right) => right.score - left.score || left.index - right.index)
     .map(({ item }) => item);
 }

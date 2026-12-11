@@ -22,8 +22,7 @@ export function TodosPanel({
   onSave: (todo: Draft) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }): ReactElement {
-  const time = useTimePreferences();
-  const { timezone } = time;
+  const { timezone, clockFormat } = useTimePreferences();
   function save(draft: Draft): Promise<void> {
     const { id, ...fields } = draft;
     const parsed = todoCreateSchema.safeParse(fields);
@@ -96,12 +95,11 @@ export function TodosPanel({
           title={todo.title}
           editLabel={`Edit to-do ${todo.title}`}
           summary={todo.note}
-          detail={formatTodoDue(
-            todo.due,
-            timezone,
-            new Date(),
-            time.clockFormat,
-          )}
+          detail={
+            todo.due === null
+              ? 'No deadline'
+              : formatTodoDue(todo.due, timezone, new Date(), clockFormat)
+          }
           value={todo}
           onSave={save}
           actionLabel="Save to-do"

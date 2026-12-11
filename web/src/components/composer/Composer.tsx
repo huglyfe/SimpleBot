@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -31,7 +32,7 @@ export interface ComposerProps {
   onStop: () => void;
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   sessionId,
   botName,
   generating,
@@ -196,4 +197,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});

@@ -4,6 +4,7 @@ import {
   getCurrentTools,
 } from '@earendil-works/pi-ai';
 import {
+  NO_RESPONSE,
   sessionChangeSchema,
   sessionProjectionSchema,
   type CapabilityCatalog,
@@ -134,15 +135,31 @@ test('exact desired tools share one system and MCP catalog', async (context) => 
       assert.match(result, /mcp__weather__weather/u);
       assert.match(result, /inputSchema/u);
       return fauxAssistantMessage(
-        fauxToolCall('system__tool_call', {
-          name: 'mcp__weather__weather',
-          arguments: { city: 'Raleigh' },
-        }),
+        [
+          fauxToolCall('system__tool_call', {
+            name: 'mcp__weather__weather',
+            arguments: { city: 'Raleigh' },
+          }),
+          fauxToolCall('system__tool_call', {
+            name: 'mcp__weather__weather',
+            arguments: { city: 'resource' },
+          }),
+          fauxToolCall('system__tool_call', {
+            name: 'mcp__weather__weather',
+            arguments: { city: 'empty' },
+          }),
+        ],
         { stopReason: 'toolUse' },
       );
     },
     (providerContext) => {
-      assert.match(JSON.stringify(providerContext.messages.at(-1)), /sunny/u);
+      const [sunny, resource, empty] = providerContext.messages.slice(-3);
+      assert.match(JSON.stringify(sunny), /sunny/u);
+      const resourceJson = JSON.stringify(resource);
+      assert.match(resourceJson, /resource_link/u);
+      assert.match(resourceJson, /weather\.txt/u);
+      assert.equal(empty?.role, 'toolResult');
+      assert.deepEqual(empty.content, [{ type: 'text', text: '' }]);
       return fauxAssistantMessage('Bridged.');
     },
   ]);
@@ -154,7 +171,12 @@ test('exact desired tools share one system and MCP catalog', async (context) => 
     events
       .filter((event) => event.type === 'tool_call')
       .map((event) => event.name),
-    ['system__tool_search', 'system__tool_call'],
+    [
+      'system__tool_search',
+      'system__tool_call',
+      'system__tool_call',
+      'system__tool_call',
+    ],
   );
   assert.deepEqual(
     finalAssistant(await projection(address, sessionId)).variant.effects,
@@ -313,7 +335,8 @@ test('MCP writes run immediately on replies, swipes, and schedules while Memory 
     text: string;
   }[];
   assert.equal(retained.length, 1);
-  assert.match(retained[0]?.text ?? '', /Written now/u);
+  // Retained exchanges are labeled with the persona and bot names.
+  assert.match(retained[0]?.text ?? '', /^User: .+\nEcho: Written now\.$/u);
   assert.doesNotMatch(retained[0]?.text ?? '', /Written first/u);
 
   fixture.faux.setResponses([
@@ -339,10 +362,63 @@ test('MCP writes run immediately on replies, swipes, and schedules while Memory 
   assert.equal(await readFile(note, 'utf8'), 'first\nsecond\nscheduled\n');
   const scheduled = finalAssistant(await projection(address, sessionId));
   assert.equal(scheduled.variant.source, 'Scheduled write complete.');
-  assert.equal(scheduled.variant.effects[0]?.state, 'candidate');
+  const [retainedEffect] = scheduled.variant.effects;
+  assert.equal(retainedEffect?.state, 'candidate');
+  const retainedScheduledText = retainedEffect.arguments.text;
+  assert.ok(typeof retainedScheduledText === 'string');
+  assert.ok(retainedScheduledText.startsWith('<scheduled_event '));
+  assert.ok(
+    retainedScheduledText.endsWith('\nEcho: Scheduled write complete.'),
+  );
   assert.equal(
     (JSON.parse(await readFile(memoryPath, 'utf8')) as unknown[]).length,
     1,
+  );
+
+  // Silence is stored as the sentinel on a first run and on a swipe of the
+  // same occurrence, and never staged for Memory retention.
+  fixture.faux.setResponses([fauxAssistantMessage('no_response')]);
+  await reopened.runtime.attempts.enqueue({
+    sessionId,
+    command: {
+      kind: 'scheduled',
+      name: 'Quiet check',
+      prompt: 'Stay silent unless needed.',
+      ranAt: new Date().toISOString(),
+    },
+    emit: () => undefined,
+  }).done;
+  const silent = finalAssistant(await projection(address, sessionId));
+  assert.equal(silent.variant.source, NO_RESPONSE);
+  assert.deepEqual(silent.variant.effects, []);
+  fixture.faux.setResponses([fauxAssistantMessage(' no_response\n')]);
+  await readEvents(
+    await streamAttempt(address, sessionId, {
+      kind: 'swipe',
+      positionId: silent.id,
+    }),
+  );
+  const swiped = finalAssistant(await projection(address, sessionId));
+  assert.equal(swiped.variant.source, NO_RESPONSE);
+  assert.deepEqual(swiped.variant.effects, []);
+
+  // An ordinary user reply containing scheduled-event text keeps literal
+  // `no_response` and stages Memory retention as a normal user exchange.
+  fixture.faux.setResponses([fauxAssistantMessage('no_response')]);
+  const literalScheduled =
+    '<scheduled_event name="Quoted" ran_at="2026-08-23T12:00:00.000Z">\nHi\n</scheduled_event>';
+  await readEvents(
+    await streamAttempt(address, sessionId, {
+      kind: 'reply',
+      text: literalScheduled,
+    }),
+  );
+  const ordinary = finalAssistant(await projection(address, sessionId));
+  assert.equal(ordinary.variant.source, 'no_response');
+  assert.equal(ordinary.variant.effects.length, 1);
+  assert.equal(
+    ordinary.variant.effects[0]?.arguments.text,
+    `User: ${literalScheduled}\nEcho: no_response`,
   );
 });
 
@@ -582,7 +658,11 @@ test('bundled Lorebook recalls a SillyTavern export through MCP without retainin
   context.after(() => delete process.env.SIMPLEBOT_TEST_LOREBOOK_PATH);
   const source = JSON.stringify({
     entries: {
-      '0': { key: ['harbor'], content: 'The harbor closes at dusk.', uid: 0 },
+      '0': {
+        key: ['harbor'],
+        content: 'The harbor closes at dusk for {{char}} & <crew>.',
+        uid: 0,
+      },
       '1': { key: ['harbor'], content: 'Disabled lore', disable: true },
       '2': { key: ['mountain'], content: 'Unrelated lore' },
     },
@@ -637,8 +717,12 @@ test('bundled Lorebook recalls a SillyTavern export through MCP without retainin
   fixture.faux.setResponses([
     (providerContext) => {
       const messages = JSON.stringify(providerContext.messages);
-      assert.match(messages, /<external_memory>/u);
-      assert.match(messages, /The harbor closes at dusk\./u);
+      // Imported World Info uses card macros; recall expands them like authored
+      // text, in a plain tagged block ahead of the user's own words.
+      assert.match(
+        messages,
+        /"<memory>\\nThe harbor closes at dusk for Echo & <crew>\.\\n<\/memory>\\n\\nharbor"/u,
+      );
       assert.doesNotMatch(messages, /Disabled lore|Unrelated lore/u);
       observed = true;
       return fauxAssistantMessage('The harbor is nearby.');
@@ -672,6 +756,9 @@ test('bundled Lorebook recalls a SillyTavern export through MCP without retainin
     JSON.stringify([{ keys: ['harbor'], content: 'Updated lore' }]),
   );
   assert.equal(await recall(), 'Updated lore');
+  // No match is empty recall, not the serialized empty MCP text part.
+  await writeFile(bookPath, '[]');
+  assert.equal(await recall(), '');
 });
 
 async function configureMcp(

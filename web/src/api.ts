@@ -401,10 +401,7 @@ export async function saveTodo(
 export async function deleteTodo(sessionId: string, id: string): Promise<void> {
   await request(
     `/api/sessions/${encodeURIComponent(sessionId)}/todos/${encodeURIComponent(id)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ status: 'dropped' }),
-    },
+    { method: 'DELETE' },
   );
 }
 

@@ -43,6 +43,10 @@ export interface SelectedCapabilities {
 /** One immutable catalog and the live resources that supplied it. */
 export class ActivatedCapabilities {
   readonly catalog: CapabilityCatalog;
+  readonly #availableByIdentity: ReadonlyMap<
+    string,
+    CapabilityCatalog['capabilities'][number]
+  >;
   readonly #skills: ReadonlyMap<string, SkillSnapshot>;
   readonly #mcp: McpResources;
   readonly #docker: DockerResources;
@@ -54,6 +58,11 @@ export class ActivatedCapabilities {
     docker: DockerResources,
   ) {
     this.catalog = catalog;
+    this.#availableByIdentity = new Map(
+      catalog.capabilities
+        .filter((entry) => entry.available)
+        .map((entry) => [capabilityIdentity(entry), entry]),
+    );
     this.#skills = new Map(skills.map((skill) => [skill.name, skill]));
     this.#mcp = mcp;
     this.#docker = docker;
@@ -68,10 +77,8 @@ export class ActivatedCapabilities {
       terminal: null,
     };
     for (const capability of desired) {
-      const entry = this.catalog.capabilities.find(
-        (entry) =>
-          entry.available &&
-          capabilityIdentity(entry) === capabilityIdentity(capability),
+      const entry = this.#availableByIdentity.get(
+        capabilityIdentity(capability),
       );
       if (entry === undefined) continue;
       switch (entry.kind) {
@@ -82,9 +89,7 @@ export class ActivatedCapabilities {
           )
             selected.toolNames.push(entry.name);
           else {
-            const tool = this.#mcp.tools.find(
-              (tool) => tool.name === entry.name,
-            );
+            const tool = this.#mcp.tool(entry.name);
             if (tool !== undefined) selected.externalTools.push(tool);
           }
           break;

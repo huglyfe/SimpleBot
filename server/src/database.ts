@@ -10,6 +10,25 @@ import Database from 'better-sqlite3';
  */
 export const SCHEMA_VERSION = 20;
 
+/**
+ * Prepare each SQL string once per connection. Callers pass lists as one JSON
+ * parameter (`IN (SELECT value FROM json_each(?))`) so the set of SQL strings,
+ * and therefore this cache, stays fixed.
+ */
+export function cachedStatements(
+  database: Database.Database,
+): (sql: string) => Database.Statement {
+  const statements = new Map<string, Database.Statement>();
+  return (sql) => {
+    let statement = statements.get(sql);
+    if (statement === undefined) {
+      statement = database.prepare(sql);
+      statements.set(sql, statement);
+    }
+    return statement;
+  };
+}
+
 const expectedTables = [
   'attachments',
   'auth_pairing_codes',

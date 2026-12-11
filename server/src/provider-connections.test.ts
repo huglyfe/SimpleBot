@@ -15,7 +15,7 @@ test('OpenRouter sends the durable session header through both provider APIs wit
   fixture.models.setProvider(openrouterProvider());
   const authored = new AuthoredFiles(fixture.root);
   const config = await authored.readConfig();
-  await authored.writeConfig(
+  await authored.writeSettings(
     {
       ...config.value,
       providers: { ...config.value.providers, openrouter: {} },
@@ -131,7 +131,7 @@ for (const privateValue of [false, true]) {
     });
     const authored = new AuthoredFiles(fixture.root);
     const config = await authored.readConfig();
-    await authored.writeConfig(
+    await authored.writeSettings(
       {
         ...config.value,
         providers: {
@@ -187,7 +187,7 @@ for (const privateValue of [false, true]) {
     assert.equal(assembly.model.baseUrl, baseUrl);
     assert.equal(assembly.streamOptions.apiKey, 'synthetic-connection-key');
     const next = await authored.readConfig();
-    await authored.writeConfig(
+    await authored.writeSettings(
       {
         ...next.value,
         providers: {

@@ -57,6 +57,10 @@ export class McpResources {
     this.statuses = statuses;
   }
 
+  tool(name: string): ExternalTool | undefined {
+    return this.#byName.get(name);
+  }
+
   async call(
     name: string,
     arguments_: Record<string, unknown>,
@@ -224,13 +228,18 @@ function resolveRecord(
 }
 
 function renderResult(result: Awaited<ReturnType<Client['callTool']>>): string {
+  const textParts = result.content.filter((part) => part.type === 'text');
+  const hasText = textParts.some((part) => part.text.length > 0);
+  // An all-empty text result is an empty answer, not a reason to dump the
+  // parts; keep the JSON fallback when non-text parts are present.
   const rendered =
-    result.structuredContent === undefined
-      ? result.content
-          .filter((part) => part.type === 'text')
-          .map((part) => part.text)
-          .join('\n') || JSON.stringify(result.content)
-      : JSON.stringify(result.structuredContent);
+    result.structuredContent !== undefined
+      ? JSON.stringify(result.structuredContent)
+      : hasText
+        ? textParts.map((part) => part.text).join('\n')
+        : textParts.length > 0 && textParts.length === result.content.length
+          ? ''
+          : JSON.stringify(result.content);
   if (result.isError) throw new McpToolError(rendered);
   return rendered;
 }

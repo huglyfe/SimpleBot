@@ -124,6 +124,8 @@ test('artwork replacement is independent of card revisions, ignores embedded set
   const added = await replace(PIXEL_PNG);
   assert.equal(added.statusCode, 200, added.body);
   const firstUrl = botArtworkResponseSchema.parse(added.json()).avatarUrl;
+  const firstTag = (await runtime.app.inject(firstUrl)).headers.etag;
+  assert.equal(typeof firstTag, 'string');
   const png = botPng([
     ['ccv3', card('Do not import me', 'chara_card_v3', '3.0')],
   ]);
@@ -135,7 +137,20 @@ test('artwork replacement is independent of card revisions, ignores embedded set
     (await runtime.app.inject('/api/bots/echo')).json(),
     original,
   );
-  assert.deepEqual((await runtime.app.inject(avatarUrl)).rawPayload, png);
+  // A copy cached before the replacement is refreshed; the current one revalidates.
+  const refreshed = await runtime.app.inject({
+    url: avatarUrl,
+    headers: { 'if-none-match': String(firstTag) },
+  });
+  assert.equal(refreshed.statusCode, 200);
+  assert.deepEqual(refreshed.rawPayload, png);
+  assert.notEqual(refreshed.headers.etag, firstTag);
+  const revalidated = await runtime.app.inject({
+    url: avatarUrl,
+    headers: { 'if-none-match': String(refreshed.headers.etag) },
+  });
+  assert.equal(revalidated.statusCode, 304);
+  assert.equal(revalidated.rawPayload.length, 0);
   // A draft opened before image replacement still saves with its original revision.
   const saved = await runtime.app.inject({
     method: 'PUT',

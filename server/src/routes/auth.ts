@@ -21,11 +21,11 @@ export function registerAuthRoutes(
 
   app.post('/api/auth/exchange', async (request, reply) => {
     const { credential } = authExchangeRequestSchema.parse(request.body);
-    const { value } = await ctx.authored.readConfig();
+    const { browserLoginExpiryDays } = await ctx.authored.readApplication();
     const issued = ctx.auth.exchange(
       credential,
       ctx.now(),
-      value.application.browserLoginExpiryDays,
+      browserLoginExpiryDays,
     );
     if (issued === null)
       return reply.code(401).send({ error: 'Invalid credential' });

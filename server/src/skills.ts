@@ -5,6 +5,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -65,8 +66,12 @@ export function writeSkill(
   const source = `---\n${header.toString()}---\n\n${value.instructions}`;
   mkdirSync(join(root, 'skills', name), { recursive: true });
   const temporary = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, source, { flag: 'wx' });
-  renameSync(temporary, path);
+  try {
+    writeFileSync(temporary, source, { flag: 'wx' });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
   return revisionOf(source);
 }
 

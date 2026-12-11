@@ -18,7 +18,7 @@ import {
 
 const now = '2026-10-21T12:00:00.000Z';
 
-test('to-do tools keep accepted reads frozen and apply only the selected swipe, including an add followed by update', async (t) => {
+test('to-do tools keep accepted reads frozen and apply only the selected swipe, including an add followed by update and close', async (t) => {
   const fixture = await createTestFixture({ clock: () => new Date(now) });
   t.after(() => disposeTestFixture(fixture));
   const presetPath = join(fixture.root, 'presets/default.json');
@@ -47,9 +47,8 @@ test('to-do tools keep accepted reads frozen and apply only the selected swipe, 
   assert.deepEqual(fixture.runtime.storage.listTodos(session), []);
   let id = '';
   fixture.faux.setResponses([
-    (input) => {
-      assert.match(JSON.stringify(input.messages), /No open to-dos\./u);
-      return fauxAssistantMessage(
+    () =>
+      fauxAssistantMessage(
         [
           fauxToolCall('system__todo_add', {
             title: 'Submit application',
@@ -59,8 +58,7 @@ test('to-do tools keep accepted reads frozen and apply only the selected swipe, 
           fauxToolCall('system__todo_list', {}),
         ],
         { stopReason: 'toolUse' },
-      );
-    },
+      ),
     (input) => {
       const receipt = input.messages.find(
         (message) =>
@@ -73,9 +71,12 @@ test('to-do tools keep accepted reads frozen and apply only the selected swipe, 
           JSON.stringify(receipt),
         )?.[0] ?? '';
       assert.ok(id);
+      assert.deepEqual(receipt.content, [
+        { type: 'text', text: `Saved ${id}; applies next turn.` },
+      ]);
       const listed = input.messages.at(-1);
       assert.equal(listed?.role, 'toolResult');
-      assert.deepEqual(listed.content, [{ type: 'text', text: '[]' }]);
+      assert.deepEqual(listed.content, [{ type: 'text', text: 'No to-dos.' }]);
       return fauxAssistantMessage(
         [
           fauxToolCall('system__todo_update', {
@@ -111,17 +112,28 @@ test('to-do tools keep accepted reads frozen and apply only the selected swipe, 
   assert.equal(again.statusCode, 409);
   fixture.faux.setResponses([
     (input) => {
-      assert.match(
-        JSON.stringify(input.messages),
-        /2026-10-22 15:45 \(due tomorrow\)/u,
+      const rendered = `- Submit application (due tomorrow, 2026-10-22 15:45) [${id}]\n  Reward: dinner. Price: chores.`;
+      assert.ok(
+        JSON.stringify(input.messages).includes(
+          JSON.stringify(rendered).slice(1, -1),
+        ),
       );
       assert.doesNotMatch(JSON.stringify(input.messages), /Discarded goal/u);
       return fauxAssistantMessage(
-        [fauxToolCall('system__todo_update', { id, status: 'missed' })],
+        [fauxToolCall('system__todo_close', { id, title: 'Unexpected edit' })],
         { stopReason: 'toolUse' },
       );
     },
-    fauxAssistantMessage('Judgment recorded in conversation.'),
+    (input) => {
+      const rejected = input.messages.at(-1);
+      assert.equal(rejected?.role, 'toolResult');
+      assert.equal(rejected.isError, true);
+      return fauxAssistantMessage(
+        [fauxToolCall('system__todo_close', { id })],
+        { stopReason: 'toolUse' },
+      );
+    },
+    fauxAssistantMessage('Closed.'),
   ]);
   const closing = await run({ kind: 'reply', text: 'Close it.' });
   assert.equal(fixture.runtime.storage.listTodos(session).length, 1);
@@ -132,7 +144,7 @@ test('to-do tools keep accepted reads frozen and apply only the selected swipe, 
   assert.deepEqual(fixture.runtime.storage.listTodos(session), []);
 });
 
-test('operator to-dos validate, patch by ID, enforce the cap, and remain session-local', async (t) => {
+test('operator to-dos validate, patch and delete by ID, enforce the cap, and remain session-local', async (t) => {
   const fixture = await createTestFixture();
   t.after(() => disposeTestFixture(fixture));
   const address = await listen(fixture.runtime);
@@ -188,22 +200,23 @@ test('operator to-dos validate, patch by ID, enforce the cap, and remain session
   assert.deepEqual(fixture.runtime.storage.listTodos(session), [
     { ...todo, due: null },
   ]);
+  for (const payload of [{}, { status: 'done' }]) {
+    assert.equal(
+      (
+        await fixture.runtime.app.inject({
+          method: 'PATCH',
+          url: `${url}/${todo.id}`,
+          payload,
+        })
+      ).statusCode,
+      400,
+    );
+  }
   assert.equal(
     (
       await fixture.runtime.app.inject({
-        method: 'PATCH',
-        url: `${url}/${todo.id}`,
-        payload: {},
-      })
-    ).statusCode,
-    400,
-  );
-  assert.equal(
-    (
-      await fixture.runtime.app.inject({
-        method: 'PATCH',
+        method: 'DELETE',
         url: `/api/sessions/${other}/todos/${todo.id}`,
-        payload: { status: 'done' },
       })
     ).statusCode,
     404,
@@ -234,20 +247,20 @@ test('operator to-dos validate, patch by ID, enforce the cap, and remain session
     ).statusCode,
     204,
   );
-  for (const status of ['done', 'missed', 'dropped']) {
-    const item = fixture.runtime.storage.listTodos(session)[0];
-    assert.ok(item);
-    assert.equal(
-      (
-        await fixture.runtime.app.inject({
-          method: 'PATCH',
-          url: `${url}/${item.id}`,
-          payload: { status },
-        })
-      ).statusCode,
-      204,
-    );
-  }
+  const deleted = { method: 'DELETE', url: `${url}/${todo.id}` } as const;
+  // A failed session touch rolls the deletion back with it.
+  fixture.runtime.storage.connection.exec(
+    `CREATE TRIGGER refuse_touch BEFORE UPDATE OF updated_at ON sessions BEGIN SELECT RAISE(ABORT, 'touch refused'); END;`,
+  );
+  assert.equal((await fixture.runtime.app.inject(deleted)).statusCode, 500);
+  assert.equal(fixture.runtime.storage.listTodos(session).length, MAX_TODOS);
+  fixture.runtime.storage.connection.exec('DROP TRIGGER refuse_touch');
+  assert.equal((await fixture.runtime.app.inject(deleted)).statusCode, 204);
+  assert.equal((await fixture.runtime.app.inject(deleted)).statusCode, 404);
+  assert.equal(
+    fixture.runtime.storage.listTodos(session).length,
+    MAX_TODOS - 1,
+  );
   await fixture.runtime.storage.deleteSession(session);
   assert.deepEqual(fixture.runtime.storage.listTodos(session), []);
 });
@@ -311,7 +324,7 @@ test('to-do effects commit atomically, continue after failure, and never replay 
     user: 'Close',
     assistant: 'Proposal',
     now,
-    effects: [{ type: 'todo_update', arguments: { id, status: 'done' } }],
+    effects: [{ type: 'todo_close', arguments: { id } }],
   });
   fixture.runtime.storage.acceptPosition(session, interrupted.positionId, now);
   await fixture.runtime.close();

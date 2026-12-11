@@ -1,3 +1,4 @@
+import { AssertionError } from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import {
   createModels,
   fauxProvider,
   type FauxProviderHandle,
+  type FauxResponseStep,
   type MutableModels,
 } from '@earendil-works/pi-ai';
 
@@ -33,6 +35,50 @@ after(() =>
   ),
 );
 
+// The engine turns a throwing scripted response into an ordinary error reply,
+// so an assertion inside one would otherwise fail without failing its test.
+const scriptedAssertions: AssertionError[] = [];
+const recordedFauxHandles = new WeakSet<FauxProviderHandle>();
+after(() => {
+  if (scriptedAssertions.length > 0)
+    throw new AggregateError(
+      scriptedAssertions,
+      'An assertion failed inside a scripted model response',
+    );
+});
+
+function recordScriptedAssertions(faux: FauxProviderHandle): void {
+  if (recordedFauxHandles.has(faux)) return;
+  recordedFauxHandles.add(faux);
+  const record = (error: unknown): void => {
+    if (error instanceof AssertionError) scriptedAssertions.push(error);
+  };
+  const wrap = (steps: FauxResponseStep[]): FauxResponseStep[] =>
+    steps.map((step) =>
+      typeof step !== 'function'
+        ? step
+        : (...args) => {
+            try {
+              const result = step(...args);
+              // Observe without re-chaining, so the provider consumes the
+              // original promise and cancellation timing is unchanged.
+              if (result instanceof Promise) result.catch(record);
+              return result;
+            } catch (error) {
+              record(error);
+              throw error;
+            }
+          },
+    );
+  const { setResponses, appendResponses } = faux;
+  faux.setResponses = (steps) => {
+    setResponses(wrap(steps));
+  };
+  faux.appendResponses = (steps) => {
+    appendResponses(wrap(steps));
+  };
+}
+
 /** A temporary directory removed when the current test file finishes. */
 export async function disposableDirectory(prefix: string): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), `simplebot-${prefix}-`));
@@ -50,6 +96,7 @@ export async function createTestFixture(options?: {
   const faux =
     options?.faux ??
     fauxProvider({ provider: `faux-${String((fixtureOrdinal += 1))}` });
+  recordScriptedAssertions(faux);
   const models = createModels();
   models.setProvider(faux.provider);
   await writeAuthoredRoot(

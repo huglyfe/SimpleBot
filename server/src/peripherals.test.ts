@@ -7,6 +7,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
   chmod,
 } from 'node:fs/promises';
@@ -217,7 +218,7 @@ test('TTS publishes one deterministic complete file and reuses it', async (conte
   const configPath = join(fixture.root, 'config.json');
   const authored = new AuthoredFiles(fixture.root);
   const current = await authored.readConfig();
-  await authored.writeConfig(
+  await authored.writeSettings(
     {
       ...current.value,
       tts: {
@@ -366,6 +367,23 @@ test('a backup requires config and preserves empty authored collections through 
   const good = join(parent, 'restored');
   await restoreBackup(backup, good);
   assert.deepEqual(await readdir(join(good, 'bots')), []);
+  const existingEmpty = join(parent, 'existing-empty');
+  await mkdir(existingEmpty);
+  await assert.rejects(restoreBackup(backup, existingEmpty), /already exists/u);
+  assert.deepEqual(await readdir(existingEmpty), []);
+  await rm(existingEmpty, { recursive: true });
+  const linkedBackup = join(parent, 'linked-backup');
+  await mkdir(linkedBackup);
+  await writeFile(
+    join(linkedBackup, 'manifest.json'),
+    await readFile(join(backup, 'manifest.json')),
+  );
+  await symlink(join(backup, 'payload'), join(linkedBackup, 'payload'));
+  await assert.rejects(
+    restoreBackup(linkedBackup, join(parent, 'from-link')),
+    /must be a directory/u,
+  );
+  await rm(linkedBackup, { recursive: true });
   await rm(join(backup, 'payload', 'bots'), { recursive: true });
   await assert.rejects(restoreBackup(backup, join(parent, 'restore')), /bots/u);
   assert.deepEqual((await readdir(parent)).sort(), ['backup', 'restored']);
@@ -569,8 +587,8 @@ test('settings reject concurrent writes from one revision', async (context) => {
   second.application.timezone = 'America/Chicago';
 
   const results = await Promise.allSettled([
-    authored.writeConfig(first, current.revision),
-    authored.writeConfig(second, current.revision),
+    authored.writeSettings(first, current.revision),
+    authored.writeSettings(second, current.revision),
   ]);
 
   assert.equal(
@@ -594,7 +612,7 @@ test('settings reject removing a provider used by a preset', async (context) => 
   const value = structuredClone(current.value);
   value.providers = {};
   await assert.rejects(
-    authored.writeConfig(value, current.revision),
+    authored.writeSettings(value, current.revision),
     /is used by preset default/u,
   );
 });

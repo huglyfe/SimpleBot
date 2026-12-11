@@ -8,7 +8,11 @@ import {
   StorageNotFoundError,
   type Storage,
 } from './storage.js';
-import { createPromptExpander } from './prompt-macros.js';
+import {
+  createPromptExpander,
+  speakerNames,
+  taggedBlock,
+} from './prompt-macros.js';
 
 const SUMMARY_UNAVAILABLE =
   '[Summary unavailable. Retrieve details if needed.]';
@@ -81,7 +85,7 @@ export async function regenerateLeaf(
     options.sessionId,
     options.leafId,
   );
-  if (leaf.source.length === 0)
+  if (leaf.turns.length === 0)
     throw new StorageConflictError('Nothing to summarize in this range');
   const result = await summarize(options, authored, leaf, options.now());
   options.storage.regenerateLeaf({
@@ -145,22 +149,40 @@ async function summarize(
     variables: options.storage.sessionVariables(options.sessionId),
     todos: options.storage.listTodos(options.sessionId),
   });
+  const user = expand(authored.preset.persona.name);
+  const bot = expand(authored.writing.name);
+  const speakers = speakerNames({ user, bot });
+  const description = expand(authored.writing.description);
+  const transcript = leaf.turns
+    .map(({ speaker, text, images }) =>
+      [
+        `${speakers[speaker]}:`,
+        text,
+        ...images.map((filename) => `[Image attachment: ${filename}]`),
+      ].join('\n'),
+    )
+    .join('\n\n');
+  // The same tagged-document shape as chat assembly; blank sections drop out.
+  const content = [
+    taggedBlock(
+      'bot',
+      description.trim() === ''
+        ? `Name: ${bot}`
+        : `Name: ${bot}\n\nDescription:\n${description}`,
+    ),
+    taggedBlock('scenario', expand(authored.writing.scenario)),
+    taggedBlock(
+      'persona',
+      `Name: ${user}\n\n${expand(authored.preset.persona.description)}`,
+    ),
+    taggedBlock('previous_summary', prior ?? ''),
+    taggedBlock('transcript', transcript),
+  ]
+    .filter((block) => block !== '')
+    .join('\n\n');
   const context: Context = {
     systemPrompt: expand(authored.preset.prompts.summarization),
-    messages: [
-      {
-        role: 'user',
-        content: [
-          `Bot: ${expand(authored.writing.name)}`,
-          `Bot description:\n${expand(authored.writing.description)}`,
-          `Scenario:\n${expand(authored.writing.scenario)}`,
-          `User persona (${expand(authored.preset.persona.name)}):\n${expand(authored.preset.persona.description)}`,
-          `Previous leaf (continuity reference only; do not summarize or restate):\n${prior === '' ? '<empty_summary/>' : (prior ?? '(none)')}`,
-          `New transcript to summarize:\n${leaf.source}`,
-        ].join('\n\n'),
-        timestamp: startedAt.getTime(),
-      },
-    ],
+    messages: [{ role: 'user', content, timestamp: startedAt.getTime() }],
   };
   const stream = options.models.streamSimple(model, context, {
     ...(connection.apiKey === undefined ? {} : { apiKey: connection.apiKey }),

@@ -51,12 +51,11 @@ export function formatConversationDate(iso: string, timezone: string): string {
  */
 export function formatDayDivider(
   iso: string,
+  key: string,
+  todayKey: string,
   timezone: string,
-  now: Date = new Date(),
 ): string {
-  const key = conversationDateKey(iso, timezone);
-  const today = conversationDateKey(now.toISOString(), timezone);
-  const days = (Date.parse(today) - Date.parse(key)) / DAY_MS;
+  const days = (Date.parse(todayKey) - Date.parse(key)) / DAY_MS;
   if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
   return formatConversationDate(iso, timezone);

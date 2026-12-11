@@ -6,29 +6,25 @@
  * Nothing here owns a conversation fact, which is why it is not in `Storage`.
  */
 
-import { z } from 'zod';
-
 import { NO_RESPONSE } from '@simplebot/shared';
 
 import { sessionDisplayTitleSql, type Prepare } from './storage-rows.js';
 
-const historyMatchSchema = z.strictObject({
-  kind: z.enum(['message', 'summary']),
-  number: z.number().int().positive(),
-  content: z.string(),
-  snippet: z.string(),
-});
-const botHistoryMatchSchema = historyMatchSchema.extend({
-  sessionTitle: z.string().min(1),
-});
-const sessionMatchSchema = z.strictObject({
-  sessionId: z.string().min(1),
-  snippet: z.string(),
-});
+export interface HistoryMatch {
+  kind: 'message' | 'summary';
+  number: number;
+  content: string;
+  snippet: string;
+}
 
-export type HistoryMatch = z.infer<typeof historyMatchSchema>;
-export type BotHistoryMatch = z.infer<typeof botHistoryMatchSchema>;
-export type SessionMatch = z.infer<typeof sessionMatchSchema>;
+export interface BotHistoryMatch extends HistoryMatch {
+  sessionTitle: string;
+}
+
+export interface SessionMatch {
+  sessionId: string;
+  snippet: string;
+}
 
 export function searchHistory(
   prepare: Prepare,
@@ -47,9 +43,7 @@ export function searchHistory(
      WHERE search_fts MATCH ? AND d.session_id = ?
      ORDER BY bm25(search_fts), d.ordinal
      LIMIT ?`,
-  )
-    .all(match, sessionId, limit)
-    .map((row: unknown) => historyMatchSchema.parse(row));
+  ).all(match, sessionId, limit) as HistoryMatch[];
 }
 
 export function searchBotHistory(
@@ -72,9 +66,7 @@ export function searchBotHistory(
      WHERE search_fts MATCH ? AND s.bot_slug = ? AND s.id <> ?
      ORDER BY bm25(search_fts), s.updated_at DESC, d.ordinal
      LIMIT ?`,
-  )
-    .all(match, botSlug, currentSessionId, limit)
-    .map((row: unknown) => botHistoryMatchSchema.parse(row));
+  ).all(match, botSlug, currentSessionId, limit) as BotHistoryMatch[];
 }
 
 /**
@@ -100,12 +92,11 @@ export function searchSessions(
      JOIN search_documents d ON d.rowid = search_fts.rowid
      WHERE search_fts MATCH ?
      ORDER BY bm25(search_fts), d.session_id, d.ordinal`,
-  ).iterate(match);
+  ).iterate(match) as IterableIterator<SessionMatch>;
   const best = new Map<string, SessionMatch>();
   for (const row of rows) {
-    const parsed = sessionMatchSchema.parse(row);
-    if (best.has(parsed.sessionId)) continue;
-    best.set(parsed.sessionId, parsed);
+    if (best.has(row.sessionId)) continue;
+    best.set(row.sessionId, row);
     if (best.size === limit) break;
   }
   return [...best.values()];

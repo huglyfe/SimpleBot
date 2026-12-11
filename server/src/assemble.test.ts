@@ -15,7 +15,11 @@ import { fauxProvider } from '@earendil-works/pi-ai';
 
 import { assembleAttempt } from './assemble.js';
 import { AuthoredFiles } from './authored.js';
-import { formatElapsedDuration } from './prompt-macros.js';
+import {
+  createPromptExpander,
+  formatElapsedDuration,
+  speakerNames,
+} from './prompt-macros.js';
 import { searchHistory } from './storage.js';
 import {
   disposeTestFixture,
@@ -49,6 +53,15 @@ test('elapsed durations use only the largest two useful units', () => {
   assert.equal(formatElapsedDuration(2_938), '48m 58s');
   assert.equal(formatElapsedDuration(7_380), '2h 3m');
   assert.equal(formatElapsedDuration(367_200), '4d 6h');
+});
+
+test('transcript labels keep persona and bot apart when their names match', () => {
+  const names = (user: string, bot: string) => speakerNames({ user, bot });
+  assert.deepEqual(names('Alex', 'Guide'), { user: 'Alex', bot: 'Guide' });
+  assert.deepEqual(names('Jo', 'Jo'), {
+    user: 'Jo (persona)',
+    bot: 'Jo (bot)',
+  });
 });
 
 test('assembleAttempt reads authority once into an immutable input', async (context) => {
@@ -314,7 +327,7 @@ test('time tools return concise values from the immutable attempt snapshot', asy
   assert.ok(wallClock);
   assert.equal(
     await wallClock.execute({}, new AbortController().signal),
-    'Friday, August 14, 2026 at 12:30:00 PM UTC',
+    'Friday, August 14, 2026 at 12:30:00 UTC',
   );
   const calculator = assembly.tools.find(
     (tool) => tool.name === 'system__calculator',
@@ -620,6 +633,127 @@ test('variable macros read current session state at assembly', async (context) =
   });
   assert.match(
     assembly.context.systemPrompt ?? '',
-    /bright\/bright\/true\/false\/Echo description\/\{\{bot\}\}\/\{\{char\}\} <user>/u,
+    /bright\/bright\/true\/false\/Echo description\/\{\{bot\}\}\/Echo User/u,
   );
+});
+
+test('bounded macro expansion stops at maxLength without amplifying large variables', () => {
+  const variables: Record<string, string> = {};
+  for (let index = 0; index < 256; index += 1) {
+    variables[`v${String(index)}`] = 'x'.repeat(8_000);
+  }
+  variables.bomb = '{{listvars}}'.repeat(600);
+  const expand = createPromptExpander({
+    card: {
+      name: 'Echo',
+      description: '',
+      personality: '',
+      scenario: '',
+      first_mes: '',
+      alternate_greetings: [],
+      mes_example: '',
+      system_prompt: '',
+      post_history_instructions: '',
+      extensions: {},
+    },
+    persona: { name: 'User', description: '' },
+    model: 'test-model',
+    now: new Date('2026-08-23T12:00:00.000Z'),
+    timezone: 'UTC',
+    previousUserMessageAt: null,
+    variables,
+    todos: [],
+  });
+  const direct = expand('{{listvars}}'.repeat(1_000), 12_000);
+  assert.equal(direct.length, 12_000);
+  assert.ok(direct.startsWith('bomb: '));
+  const nested = expand('{{getvar::bomb}}'.repeat(1_000), 12_000);
+  assert.equal(nested.length, 12_000);
+  // Default prompt expansion also stays bounded without throwing RangeError.
+  const defaultCapped = expand('{{getvar::bomb}}'.repeat(1_000));
+  assert.equal(defaultCapped.length, 256_000);
+});
+
+test('assembly reads attachments and runs Memory recall concurrently', async (context) => {
+  const fixture = await createTestFixture();
+  context.after(() => disposeTestFixture(fixture));
+  const now = '2026-08-14T12:00:00.000Z';
+  const session = fixture.runtime.storage.createSession({
+    id: randomUUID(),
+    botSlug: 'echo',
+    presetSlug: 'default',
+    now,
+  });
+  const data = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const attachment = await fixture.runtime.storage.importAttachment({
+    sessionId: session.id,
+    filename: 'pixel.png',
+    data,
+    maxDimension: 10,
+    now,
+  });
+  const admitted = admitReply(
+    fixture,
+    session.id,
+    'What do you remember about this image?',
+    now,
+    [attachment.id],
+  );
+  let releaseImage!: () => void;
+  const imageBarrier = new Promise<void>((resolve) => {
+    releaseImage = resolve;
+  });
+  let recallStartedWhileImagePending = false;
+  let imagePending = false;
+  context.mock.method(
+    fixture.runtime.storage,
+    'readAttachmentFile',
+    async () => {
+      imagePending = true;
+      await imageBarrier;
+      imagePending = false;
+      return data;
+    },
+  );
+  context.mock.method(fixture.runtime.capabilities, 'select', () => ({
+    toolNames: [],
+    externalTools: [],
+    skills: [],
+    memory: { dependency: 'mem', retains: false },
+    terminal: null,
+  }));
+  context.mock.method(fixture.runtime.capabilities, 'call', async () => {
+    recallStartedWhileImagePending = imagePending;
+    releaseImage();
+    return 'Recalled context for {{char}}';
+  });
+
+  const assembly = await assembleAttempt({
+    sessionId: session.id,
+    ...admitted,
+    storage: fixture.runtime.storage,
+    authored: new AuthoredFiles(fixture.root),
+    capabilities: fixture.runtime.capabilities,
+    models: fixture.models,
+    now: new Date(now),
+  });
+  assert.equal(recallStartedWhileImagePending, true);
+  const message = assembly.context.messages.at(-1);
+  assert.ok(message);
+  assert.equal(message.role, 'user');
+  assert.ok(Array.isArray(message.content));
+  assert.deepEqual(message.content, [
+    {
+      type: 'text',
+      text: '<memory>\nRecalled context for Echo\n</memory>\n\nWhat do you remember about this image?',
+    },
+    {
+      type: 'image',
+      data: data.toString('base64'),
+      mimeType: 'image/png',
+    },
+  ]);
 });

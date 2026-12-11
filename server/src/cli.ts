@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, rename, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { join, resolve } from 'node:path';
 
@@ -196,9 +196,21 @@ async function runCommand(
       io.error('Confirmation did not match. Nothing was removed.');
       return 1;
     }
-    const release = await acquireRuntimeOwnership(databasePath(root));
+    const release = await acquireRuntimeOwnership(databasePath(root), {
+      createDirectory: false,
+    });
     try {
-      await rm(root, { recursive: true });
+      await assertPrivateRoot(root);
+      const missingAfterLock = missingRootEntry(root);
+      if (missingAfterLock)
+        throw new Error(
+          `Unrecognized SimpleBot root at ${root}: missing or invalid ${missingAfterLock}`,
+        );
+      // Move the locked root out of place atomically before deleting so a
+      // concurrent start cannot acquire a fresh lock inode during rm.
+      const staged = `${root}.${randomUUID()}.removing`;
+      await rename(root, staged);
+      await rm(staged, { recursive: true });
     } finally {
       release();
     }

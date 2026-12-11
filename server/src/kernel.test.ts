@@ -216,13 +216,13 @@ test('Context, compaction, and regeneration omit long transcript inspection data
   assert.ok(leaf);
   assert.equal(leaf.startOrdinal, 0);
   assert.equal(leaf.endOrdinal, 379);
-  assert.ok(leaf.source.includes('Answer 189'));
-  assert.ok(!leaf.source.includes('Turn 190'));
+  assert.equal(leaf.turns.at(-1)?.text, 'Answer 189');
+  assert.ok(!leaf.turns.some(({ text }) => text.includes('Turn 190')));
   assert.equal(canCompact(10), false);
   storage.commitLeaf(leaf.id, 'Earlier conversation', 'model', now);
-  assert.equal(
-    storage.leafRegenerationInput(sessionId, leaf.id).source,
-    leaf.source,
+  assert.deepEqual(
+    storage.leafRegenerationInput(sessionId, leaf.id).turns,
+    leaf.turns,
   );
   assert.equal(
     statements.some((sql) =>
@@ -250,8 +250,8 @@ test('Context, compaction, and regeneration omit long transcript inspection data
   assert.ok(reduced);
   assert.equal(reduced.startOrdinal, 380);
   assert.equal(reduced.endOrdinal, 397);
-  assert.ok(reduced.source.includes('Answer 198'));
-  assert.ok(!reduced.source.includes('Turn 199'));
+  assert.equal(reduced.turns.at(-1)?.text, 'Answer 198');
+  assert.ok(!reduced.turns.some(({ text }) => text.includes('Turn 199')));
   storage.commitLeaf(reduced.id, 'Newly eligible history', 'model', now);
   for (let repeat = 0; repeat < 3; repeat += 1) {
     assert.equal(canCompact(1), false);
@@ -814,7 +814,7 @@ for (const prior of [null, ''])
       (providerContext) => {
         assert.equal(
           getCurrentSystemPrompt(providerContext.messages),
-          `Summarize Echo for User with bright [{{user}} trusts {{char}}.|{{personality}}|{{user}} tests {{char}} with {{listvars}}.|<START>\n{{char}}: Hello] on August 23, 2026 using ${fixture.faux.getModel().id}.`,
+          `Summarize Echo for User with bright [User trusts Echo.|{{personality}}|User tests Echo with mood: bright.|<START>\nEcho: Hello] on August 23, 2026 using ${fixture.faux.getModel().id}.`,
         );
         assert.deepEqual(
           providerContext.messages.filter(
@@ -823,13 +823,12 @@ for (const prior of [null, ''])
           [
             {
               role: 'user',
+              // No prior and an emptied prior both omit previous_summary.
               content: [
-                'Bot: Echo',
-                'Bot description:\nEcho helps User.',
-                'Scenario:\nUser tests Echo with mood: bright.',
-                'User persona (User):\nUser trusts Echo.',
-                `Previous leaf (continuity reference only; do not summarize or restate):\n${prior === null ? '(none)' : '<empty_summary/>'}`,
-                `New transcript to summarize:\nUser:\n${prior === null ? 'One\n\nAssistant:\nFirst' : 'Two\n\nAssistant:\nSecond'}`,
+                '<bot>\nName: Echo\n\nDescription:\nEcho helps User.\n</bot>',
+                '<scenario>\nUser tests Echo with mood: bright.\n</scenario>',
+                '<persona>\nName: User\n\nUser trusts Echo.\n</persona>',
+                `<transcript>\nUser:\n${prior === null ? 'One\n\nEcho:\nFirst' : 'Two\n\nEcho:\nSecond'}\n</transcript>`,
               ].join('\n\n'),
               timestamp: Date.parse(now),
             },

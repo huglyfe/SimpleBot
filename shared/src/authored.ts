@@ -76,12 +76,12 @@ function serverDefinitionsSchema(label: 'MCP' | 'Memory') {
   return z
     .record(
       slug.refine((name) => !name.includes('__') && !name.endsWith('_'), {
-        message: 'MCP server names cannot contain __ or end with _',
+        error: 'MCP server names cannot contain __ or end with _',
       }),
       mcpDefinitionSchema,
     )
     .refine((servers) => Object.keys(servers).length <= 64, {
-      message: `must contain at most 64 ${label} servers`,
+      error: `must contain at most 64 ${label} servers`,
     })
     .default({});
 }
@@ -101,7 +101,7 @@ function serverNamesAreDistinct(value: {
 const dockerContainersSchema = z
   .record(slug, z.string().min(1).max(255))
   .refine((containers) => Object.keys(containers).length <= 64, {
-    message: 'must contain at most 64 Docker containers',
+    error: 'must contain at most 64 Docker containers',
   })
   .default({});
 
@@ -146,7 +146,7 @@ export const appConfigSchema = z
       .default(null),
   })
   .refine(serverNamesAreDistinct, {
-    message: 'Memory server names must be distinct from MCP server names',
+    error: 'Memory server names must be distinct from MCP server names',
     path: ['memoryServers'],
   });
 
@@ -157,7 +157,7 @@ export const dependencyConfigSchema = z
     dockerContainers: dockerContainersSchema,
   })
   .refine(serverNamesAreDistinct, {
-    message: 'Memory server names must be distinct from MCP server names',
+    error: 'Memory server names must be distinct from MCP server names',
     path: ['memoryServers'],
   });
 
@@ -187,7 +187,9 @@ const presetFields = z.object({
     postHistory: z.string().default(''),
     summarization: z
       .string()
-      .default('Summarize the committed conversation for future continuity.'),
+      .default(
+        'Summarize the transcript for future continuity. When a previous summary is present, continue from it without repeating it.',
+      ),
   }),
   context: z
     .object({

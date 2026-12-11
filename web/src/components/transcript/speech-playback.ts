@@ -129,19 +129,30 @@ export function playSpeech(messageId: string, url: string): void {
   );
 }
 
+const IDLE_SNAPSHOT: SpeechPlaybackSnapshot = {
+  messageId: null,
+  state: 'idle',
+  diagnostic: null,
+};
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function getSpeechPlaybackSnapshot(): SpeechPlaybackSnapshot {
   return snapshot;
 }
 
-export function useSpeechPlayback(): SpeechPlaybackSnapshot {
+/** Subscribes one message control without fan-out re-renders across siblings. */
+export function useMessageSpeechPlayback(
+  messageId: string,
+): SpeechPlaybackSnapshot {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => snapshot,
-    () => snapshot,
+    subscribe,
+    () => (snapshot.messageId === messageId ? snapshot : IDLE_SNAPSHOT),
+    () => IDLE_SNAPSHOT,
   );
 }

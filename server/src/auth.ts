@@ -9,6 +9,8 @@ import { CLIENT_NAMESPACE } from '@simplebot/shared';
 
 import type Database from 'better-sqlite3';
 
+import { cachedStatements } from './database.js';
+
 /**
  * The session cookie, in its two forms. `__Host-` is the prefix a browser
  * only honours over HTTPS. Each transport reads only its own cookie.
@@ -17,6 +19,7 @@ const COOKIE_NAME = `${CLIENT_NAMESPACE}_session`;
 
 export class OwnerAuth {
   readonly #database: Database.Database;
+  readonly #prepare: (sql: string) => Database.Statement;
 
   /**
    * Takes the caller's connection rather than opening its own: the server
@@ -24,35 +27,30 @@ export class OwnerAuth {
    */
   constructor(database: Database.Database) {
     this.#database = database;
+    this.#prepare = cachedStatements(database);
   }
 
   issuePairingCode(now = new Date()): { code: string; expiresAt: string } {
     const code = randomBytes(9).toString('base64url').toUpperCase();
     const expiresAt = new Date(now.getTime() + 15 * 60_000).toISOString();
-    this.#database
-      .prepare(
-        `DELETE FROM auth_pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?`,
-      )
-      .run(now.toISOString());
-    this.#database
-      .prepare(
-        `INSERT INTO auth_pairing_codes (id, code_hash, expires_at)
-         VALUES (?, ?, ?)`,
-      )
-      .run(randomUUID(), hash(code), expiresAt);
+    this.#prepare(
+      `DELETE FROM auth_pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?`,
+    ).run(now.toISOString());
+    this.#prepare(
+      `INSERT INTO auth_pairing_codes (id, code_hash, expires_at)
+       VALUES (?, ?, ?)`,
+    ).run(randomUUID(), hash(code), expiresAt);
     return { code, expiresAt };
   }
 
   setOwnerKey(key: string, now = new Date()): void {
     if (key.length < 16 || key.length > 128)
       throw new Error('Owner key must be 16-128 characters');
-    this.#database
-      .prepare(
-        `INSERT INTO auth_settings (id, owner_key_hash, updated_at) VALUES (1, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET owner_key_hash = excluded.owner_key_hash,
-           updated_at = excluded.updated_at`,
-      )
-      .run(hash(key), now.toISOString());
+    this.#prepare(
+      `INSERT INTO auth_settings (id, owner_key_hash, updated_at) VALUES (1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET owner_key_hash = excluded.owner_key_hash,
+         updated_at = excluded.updated_at`,
+    ).run(hash(key), now.toISOString());
   }
 
   exchange(
@@ -62,31 +60,25 @@ export class OwnerAuth {
   ): { token: string; expiresAt: string | null } | null {
     return this.#database.transaction(() => {
       const digest = hash(credential.trim());
-      const owner = this.#database
-        .prepare(
-          `SELECT owner_key_hash AS hash FROM auth_settings WHERE id = 1`,
-        )
-        .get() as { hash: string | null } | undefined;
-      const pair = this.#database
-        .prepare(
-          `SELECT id, code_hash AS hash FROM auth_pairing_codes
-           WHERE consumed_at IS NULL AND expires_at > ?`,
-        )
-        .all(now.toISOString()) as { id: string; hash: string }[];
+      const owner = this.#prepare(
+        `SELECT owner_key_hash AS hash FROM auth_settings WHERE id = 1`,
+      ).get() as { hash: string | null } | undefined;
+      const pair = this.#prepare(
+        `SELECT id, code_hash AS hash FROM auth_pairing_codes
+         WHERE consumed_at IS NULL AND expires_at > ?`,
+      ).all(now.toISOString()) as { id: string; hash: string }[];
       const match = pair.find((candidate) => equalHash(digest, candidate.hash));
       if (!equalHash(digest, owner?.hash) && match === undefined) return null;
       if (match !== undefined) {
-        this.#database
-          .prepare(`UPDATE auth_pairing_codes SET consumed_at = ? WHERE id = ?`)
-          .run(now.toISOString(), match.id);
+        this.#prepare(
+          `UPDATE auth_pairing_codes SET consumed_at = ? WHERE id = ?`,
+        ).run(now.toISOString(), match.id);
       }
       const token = randomBytes(32).toString('base64url');
       const expiresAt = loginDeadline(now, expiryDays);
-      this.#database
-        .prepare(
-          `INSERT INTO auth_sessions (id, token_hash, expires_at) VALUES (?, ?, ?)`,
-        )
-        .run(randomUUID(), hash(token), expiresAt);
+      this.#prepare(
+        `INSERT INTO auth_sessions (id, token_hash, expires_at) VALUES (?, ?, ?)`,
+      ).run(randomUUID(), hash(token), expiresAt);
       return { token, expiresAt };
     })();
   }
@@ -94,12 +86,10 @@ export class OwnerAuth {
   verify(token: string | undefined, now = new Date()): boolean {
     if (token === undefined) return false;
     return (
-      this.#database
-        .prepare(
-          `SELECT 1 FROM auth_sessions
-           WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
-        )
-        .get(hash(token), now.toISOString()) !== undefined
+      this.#prepare(
+        `SELECT 1 FROM auth_sessions
+         WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+      ).get(hash(token), now.toISOString()) !== undefined
     );
   }
 
@@ -110,47 +100,39 @@ export class OwnerAuth {
   ): { expiresAt: string | null } | null {
     if (token === undefined) return null;
     const expiresAt = loginDeadline(now, expiryDays);
-    const { changes } = this.#database
-      .prepare(
-        `UPDATE auth_sessions SET expires_at = ?
-         WHERE token_hash = ? AND revoked_at IS NULL
-           AND (expires_at IS NULL OR expires_at > ?)`,
-      )
-      .run(expiresAt, hash(token), now.toISOString());
+    const { changes } = this.#prepare(
+      `UPDATE auth_sessions SET expires_at = ?
+       WHERE token_hash = ? AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > ?)`,
+    ).run(expiresAt, hash(token), now.toISOString());
     return changes === 0 ? null : { expiresAt };
   }
 
   cleanup(now = new Date()): void {
-    this.#database
-      .prepare(
-        `DELETE FROM auth_pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?`,
-      )
-      .run(now.toISOString());
-    this.#database
-      .prepare(
-        `DELETE FROM auth_sessions WHERE revoked_at IS NOT NULL OR expires_at <= ?`,
-      )
-      .run(now.toISOString());
+    this.#prepare(
+      `DELETE FROM auth_pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?`,
+    ).run(now.toISOString());
+    this.#prepare(
+      `DELETE FROM auth_sessions WHERE revoked_at IS NOT NULL OR expires_at <= ?`,
+    ).run(now.toISOString());
   }
 
   purgeOthers(token: string, now = new Date()): boolean {
     return this.#database.transaction(() => {
       if (!this.verify(token, now)) return false;
-      this.#database
-        .prepare(`DELETE FROM auth_sessions WHERE token_hash <> ?`)
-        .run(hash(token));
+      this.#prepare(`DELETE FROM auth_sessions WHERE token_hash <> ?`).run(
+        hash(token),
+      );
       return true;
     })();
   }
 
   revoke(token: string | undefined, now = new Date()): void {
     if (token === undefined) return;
-    this.#database
-      .prepare(
-        `UPDATE auth_sessions SET revoked_at = ?
-         WHERE token_hash = ? AND revoked_at IS NULL`,
-      )
-      .run(now.toISOString(), hash(token));
+    this.#prepare(
+      `UPDATE auth_sessions SET revoked_at = ?
+       WHERE token_hash = ? AND revoked_at IS NULL`,
+    ).run(now.toISOString(), hash(token));
   }
 }
 

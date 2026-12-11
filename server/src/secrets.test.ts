@@ -141,7 +141,7 @@ test('backups exclude private values and restored references require re-entry', 
   t.after(() => disposeTestFixture(fixture));
   const authored = new AuthoredFiles(fixture.root);
   const config = await authored.readConfig();
-  await authored.writeConfig(
+  await authored.writeSettings(
     {
       ...config.value,
       providers: {

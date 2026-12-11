@@ -1,6 +1,24 @@
 import { memo, type ReactElement } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+const REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN_COMPONENTS: Components = {
+  a({ children, ...props }) {
+    return (
+      <a {...props} rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
+  img({ alt }) {
+    return (
+      <span className="msg-markdown-image-alt">
+        {alt ? `[Image: ${alt}]` : '[Image]'}
+      </span>
+    );
+  },
+};
 
 /**
  * The one message-text renderer. The source string is read-only input:
@@ -14,23 +32,8 @@ export const RoleplayMarkdown = memo(function RoleplayMarkdown({
   return (
     <div className="msg-markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a({ children, ...props }) {
-            return (
-              <a {...props} rel="noreferrer">
-                {children}
-              </a>
-            );
-          },
-          img({ alt }) {
-            return (
-              <span className="msg-markdown-image-alt">
-                {alt ? `[Image: ${alt}]` : '[Image]'}
-              </span>
-            );
-          },
-        }}
+        remarkPlugins={REMARK_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
       >
         {source}
       </ReactMarkdown>

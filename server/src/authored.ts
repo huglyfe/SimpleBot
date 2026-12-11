@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  constants,
   readFileSync,
   readdirSync,
   renameSync,
@@ -9,6 +10,7 @@ import {
 } from 'node:fs';
 import {
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -160,15 +162,12 @@ export class AuthoredFiles {
   }
 
   /** File metadata versions every image projection without a second authority. */
-  async avatar(botSlug: string): Promise<{ path: string; url: string } | null> {
-    slug.parse(botSlug);
-    const path = join(this.#root, 'bots', botSlug, 'icon.png');
+  async avatar(botSlug: string): Promise<{ url: string } | null> {
     try {
-      const info = await stat(path, { bigint: true });
+      const info = await stat(this.#avatarPath(botSlug), { bigint: true });
       return info.isFile()
         ? {
-            path,
-            url: `/api/bots/${encodeURIComponent(botSlug)}/avatar?v=${String(info.mtimeNs)}-${String(info.ino)}`,
+            url: `/api/bots/${encodeURIComponent(botSlug)}/avatar?v=${avatarVersion(info)}`,
           }
         : null;
     } catch (error) {
@@ -177,11 +176,46 @@ export class AuthoredFiles {
     }
   }
 
+  /**
+   * Read the version and bytes through one handle so a concurrent replacement
+   * cannot pair new bytes with an old version. A matching `If-None-Match`
+   * skips the read.
+   */
+  async readAvatar(
+    botSlug: string,
+    ifNoneMatch: string | undefined,
+  ): Promise<{ etag: string; data: Buffer | null } | null> {
+    let handle;
+    try {
+      handle = await open(
+        this.#avatarPath(botSlug),
+        constants.O_RDONLY | constants.O_NONBLOCK,
+      );
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile()) return null;
+      const etag = `"${avatarVersion(info)}"`;
+      const fresh = ifNoneMatch
+        ?.split(',')
+        .some((tag) => tag.trim().replace(/^W\//u, '') === etag);
+      return { etag, data: fresh === true ? null : await handle.readFile() };
+    } catch (error) {
+      if (isMissing(error)) return null;
+      throw error;
+    } finally {
+      await handle?.close();
+    }
+  }
+
+  #avatarPath(botSlug: string): string {
+    slug.parse(botSlug);
+    return join(this.#root, 'bots', botSlug, 'icon.png');
+  }
+
   async replaceBotArtwork(botSlug: string, data: Buffer): Promise<void> {
     await this.#validateArtwork(data);
     // Require an existing bot; artwork never installs or edits a character card.
     this.#botPath(botSlug);
-    publishFile(join(this.#root, 'bots', botSlug, 'icon.png'), data);
+    publishFile(this.#avatarPath(botSlug), data);
   }
 
   async #validateArtwork(data: Buffer) {
@@ -360,25 +394,20 @@ export class AuthoredFiles {
     };
   }
 
-  async writeConfig(value: unknown, expectedRevision: string): Promise<string> {
-    const path = join(this.#root, 'config.json');
-    const current = readFileSync(path, 'utf8');
-    if (revisionOf(current) !== expectedRevision)
-      throw new AuthoredConflictError('Configuration changed on disk');
-    const prior = parseAuthored(
-      'config.json',
-      storedConfigSchema,
-      parseAuthoredJson('config.json', current),
+  async writeSettings(
+    value: Record<string, unknown>,
+    expectedRevision: string,
+  ): Promise<{ revision: string; timezone: string }> {
+    const { revision, saved } = this.#writeConfig(
+      (prior) => ({
+        ...value,
+        mcpServers: prior.mcpServers,
+        memoryServers: prior.memoryServers,
+        dockerContainers: prior.dockerContainers,
+      }),
+      expectedRevision,
     );
-    const candidate = parseAuthored('config.json', appConfigSchema, value);
-    for (const provider of Object.keys(prior.providers)) {
-      if (!(provider in candidate.providers))
-        this.#assertProviderUnused(provider);
-    }
-    return publishDocument(
-      path,
-      new PrivateValues(this.#root).admit(prior, candidate),
-    );
+    return { revision, timezone: saved.application.timezone };
   }
 
   async readDependencyConfig(): Promise<{
@@ -400,18 +429,40 @@ export class AuthoredFiles {
     value: unknown,
     expectedRevision: string,
   ): Promise<string> {
-    const current = await this.readConfig();
-    if (current.revision !== expectedRevision)
+    return this.#writeConfig((prior) => {
+      const dependencyConfig = parseAuthored(
+        'config.json external dependencies',
+        dependencyConfigSchema,
+        value,
+      );
+      return { ...prior, ...dependencyConfig };
+    }, expectedRevision).revision;
+  }
+
+  #writeConfig(
+    buildCandidate: (prior: AppConfig) => unknown,
+    expectedRevision: string,
+  ): { revision: string; saved: AppConfig } {
+    const path = join(this.#root, 'config.json');
+    const current = readFileSync(path, 'utf8');
+    if (revisionOf(current) !== expectedRevision)
       throw new AuthoredConflictError('Configuration changed on disk');
-    const dependencyConfig = parseAuthored(
-      'config.json external dependencies',
-      dependencyConfigSchema,
-      value,
+    const prior = parseAuthored(
+      'config.json',
+      storedConfigSchema,
+      parseAuthoredJson('config.json', current),
     );
-    return this.writeConfig(
-      { ...current.value, ...dependencyConfig },
-      expectedRevision,
+    const candidate = parseAuthored(
+      'config.json',
+      appConfigSchema,
+      buildCandidate(prior),
     );
+    for (const provider of Object.keys(prior.providers)) {
+      if (!(provider in candidate.providers))
+        this.#assertProviderUnused(provider);
+    }
+    const saved = new PrivateValues(this.#root).admit(prior, candidate);
+    return { revision: publishDocument(path, saved), saved };
   }
 
   #assertProviderUnused(provider: string): void {
@@ -614,6 +665,10 @@ export class AuthoredFiles {
 
 function revisionOf(source: string): string {
   return createHash('sha256').update(source).digest('hex');
+}
+
+function avatarVersion(info: { mtimeNs: bigint; ino: bigint }): string {
+  return `${String(info.mtimeNs)}-${String(info.ino)}`;
 }
 
 /** The synchronous publication boundary shared by revision-checked writes. */

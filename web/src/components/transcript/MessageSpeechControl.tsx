@@ -16,7 +16,7 @@ import {
   playSpeech,
   stopMessageSpeechPlayback,
   stopSpeechPlayback,
-  useSpeechPlayback,
+  useMessageSpeechPlayback,
 } from './speech-playback.js';
 import { errorMessage } from '../../lib/errorMessage.js';
 
@@ -32,7 +32,7 @@ export function MessageSpeechControl({
   const [url, setUrl] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const playback = useSpeechPlayback();
+  const playback = useMessageSpeechPlayback(variantId);
 
   useEffect(
     () => () => {

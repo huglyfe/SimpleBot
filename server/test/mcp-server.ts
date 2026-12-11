@@ -25,9 +25,30 @@ server.registerTool(
     description: 'Read the current test weather.',
     inputSchema: z.object({ city: z.string() }),
   },
-  async ({ city }) => ({
-    content: [{ type: 'text', text: `${city}: sunny` }],
-  }),
+  async ({ city }) => {
+    if (city === 'empty')
+      return {
+        content: [
+          { type: 'text', text: '' },
+          { type: 'text', text: '' },
+        ],
+      };
+    if (city === 'resource')
+      return {
+        content: [
+          { type: 'text', text: '' },
+          { type: 'text', text: '' },
+          {
+            type: 'resource_link',
+            uri: 'file:///weather.txt',
+            name: 'weather.txt',
+          },
+        ],
+      };
+    return {
+      content: [{ type: 'text', text: `${city}: sunny` }],
+    };
+  },
 );
 
 if (process.env.DISABLE_RECALL !== '1')

@@ -24,6 +24,13 @@ const VOICE_SUGGESTIONS = [
   'bm_george',
 ];
 
+const VOICE_OPTIONS = VOICE_SUGGESTIONS.map((voice) => ({
+  value: voice,
+  label: voice,
+  detail:
+    voice.startsWith('af_') || voice.startsWith('bf_') ? 'female' : 'male',
+}));
+
 const CONTEXT_FIELDS = [
   ['thresholdTokens', 'Compaction threshold (tokens)'],
   ['liveTailExchanges', 'Live tail (exchanges)'],
@@ -119,14 +126,7 @@ export function PresetFields({
               value={tts.voice === '' ? null : tts.voice}
               fallbackLabel={tts.voice}
               disabled={!ttsConfigured}
-              options={VOICE_SUGGESTIONS.map((voice) => ({
-                value: voice,
-                label: voice,
-                detail:
-                  voice.startsWith('af_') || voice.startsWith('bf_')
-                    ? 'female'
-                    : 'male',
-              }))}
+              options={VOICE_OPTIONS}
               onChange={(value) => {
                 patch('tts', { ...tts, voice: value });
               }}

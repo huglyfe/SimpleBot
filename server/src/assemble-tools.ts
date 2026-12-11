@@ -16,7 +16,9 @@ import {
   TODO_NOTE_MAX,
   scheduleWriteSchema,
   todoCreateSchema,
+  todoCloseSchema,
   todoUpdateSchema,
+  formatTodos,
   type Todo,
   type StoredVariant,
 } from '@simplebot/shared';
@@ -27,6 +29,7 @@ import type {
   SelectedCapabilities,
 } from './capabilities.js';
 import type { ExternalTool } from './mcp.js';
+import { nextCronRun } from './storage-rows.js';
 import {
   searchBotHistory,
   searchHistory,
@@ -131,6 +134,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
         timeZone: timezone,
         dateStyle: 'full',
         timeStyle: 'long',
+        hourCycle: 'h23',
       }).format(now);
     },
   ),
@@ -148,7 +152,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__variable_list',
-    'List session variables.',
+    'List variables.',
     { pattern: Type.Optional(Type.String({ minLength: 1 })) },
     async ({ variables }, arguments_) => {
       return JSON.stringify(filterVariables(variables, arguments_.pattern));
@@ -156,7 +160,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__variable_set',
-    'Set a session variable.',
+    'Set a variable.',
     {
       name: Type.String({ minLength: 1, maxLength: 100 }),
       value: Type.String({ maxLength: 8_000 }),
@@ -170,7 +174,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__variable_delete',
-    'Delete a session variable.',
+    'Delete a variable.',
     { name: Type.String({ minLength: 1, maxLength: 100 }) },
     async (_context, arguments_) => {
       return {
@@ -179,12 +183,16 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
       };
     },
   ),
-  tool('system__todo_list', 'List session to-dos.', {}, async ({ todos }) =>
-    JSON.stringify(todos),
+  tool(
+    'system__todo_list',
+    'List to-dos.',
+    {},
+    async ({ todos, timezone, now }) =>
+      todos.length === 0 ? 'No to-dos.' : formatTodos(todos, timezone, now),
   ),
   tool(
     'system__todo_add',
-    'Add a session to-do.',
+    'Add a to-do.',
     {
       title: Type.String({ minLength: 1, maxLength: TODO_TITLE_MAX }),
       due: todoDueParameter,
@@ -197,7 +205,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__todo_update',
-    'Edit or close a session to-do.',
+    'Edit a to-do.',
     {
       id: Type.String({ format: 'uuid' }),
       title: Type.Optional(
@@ -205,17 +213,19 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
       ),
       due: todoDueParameter,
       note: Type.Optional(Type.String({ maxLength: TODO_NOTE_MAX })),
-      status: Type.Optional(
-        Type.Union(
-          ['open', 'done', 'missed', 'dropped'].map((value) =>
-            Type.Literal(value),
-          ),
-        ),
-      ),
     },
     async (_context, arguments_) => ({
       type: 'todo_update',
       arguments: todoUpdateSchema.parse(arguments_),
+    }),
+  ),
+  tool(
+    'system__todo_close',
+    'Close a to-do, removing it from the list.',
+    { id: Type.String({ format: 'uuid' }) },
+    async (_context, arguments_) => ({
+      type: 'todo_close',
+      arguments: todoCloseSchema.parse(arguments_),
     }),
   ),
   tool(
@@ -228,10 +238,14 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
       prompt: Type.String({ minLength: 1, maxLength: 20_000 }),
       enabled: Type.Optional(Type.Boolean({ default: true })),
     },
-    async (_context, arguments_) => ({
-      type: 'schedule_set',
-      arguments: scheduleWriteSchema.parse(arguments_),
-    }),
+    async ({ timezone, now }, arguments_) => {
+      const parsed = scheduleWriteSchema.parse(arguments_);
+      nextCronRun(parsed.expression, timezone, now);
+      return {
+        type: 'schedule_set',
+        arguments: parsed,
+      };
+    },
   ),
   tool(
     'system__schedule_delete',
@@ -326,7 +340,7 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__tool_search',
-    'Find granted external tools and their input schemas. Call a result through system__tool_call, copying its name exactly; result names are not directly callable functions.',
+    'Search your external tools by keyword. Returns each match’s name and input schema; run one with system__tool_call.',
     {
       query: Type.String({ minLength: 1, maxLength: 200 }),
       limit: Type.Optional(
@@ -351,17 +365,15 @@ export const SYSTEM_TOOL_DEFINITIONS = deepFreeze([
   ),
   tool(
     'system__tool_call',
-    'Call a granted external tool. Use system__tool_search first when its exact name or input schema is unknown.',
+    'Run an external tool found with system__tool_search.',
     {
       name: Type.String({
         minLength: 1,
         maxLength: 512,
-        description:
-          'Copy the exact name from a search result, preserving underscores, hyphens, and case. This is a string identifier, not code.',
+        description: 'The exact name from system__tool_search.',
       }),
       arguments: Type.Record(Type.String(), Type.Unknown(), {
-        description:
-          'A JSON object matching the selected tool’s inputSchema. Pass the object directly, not a JSON string or another call wrapper.',
+        description: 'An object matching the tool’s input schema.',
       }),
     },
     async ({ resources, capabilities }, arguments_, signal) => {
@@ -506,7 +518,7 @@ function formatHistoryMatches(
     .map((match) => {
       const session =
         'sessionTitle' in match
-          ? `Conversation: ${JSON.stringify(match.sessionTitle)}\n`
+          ? `Conversation: ${match.sessionTitle.replace(/\s+/gu, ' ')}\n`
           : '';
       const location =
         match.kind === 'message'

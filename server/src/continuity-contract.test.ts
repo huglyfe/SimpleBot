@@ -428,7 +428,10 @@ test('Regenerating a summary re-reads the current transcript and keeps the old s
   fixture.faux.setResponses([
     (providerContext) => {
       const input = JSON.stringify(providerContext.messages);
-      assert.match(input, /Edited lantern summary\./u);
+      assert.match(
+        input,
+        /<previous_summary>\\nEdited lantern summary\.\\n<\/previous_summary>/u,
+      );
       assert.match(input, /Harbor answer, revised\./u);
       assert.doesNotMatch(input, /Lantern question|Orchard/u);
       return fauxAssistantMessage('Revised harbor summary.');

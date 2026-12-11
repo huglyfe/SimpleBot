@@ -1,5 +1,5 @@
 /** One ordered disclosure for streaming and persisted variant evidence. */
-import { useId, useState, type ReactElement } from 'react';
+import { memo, useId, useState, type ReactElement } from 'react';
 import type { ToolActivity, Trace } from '@simplebot/shared';
 
 import {
@@ -15,7 +15,7 @@ export interface ReasoningDisclosureProps {
   streaming?: boolean;
 }
 
-export function ReasoningDisclosure({
+export const ReasoningDisclosure = memo(function ReasoningDisclosure({
   trace,
   streaming = false,
 }: ReasoningDisclosureProps): ReactElement | null {
@@ -97,7 +97,7 @@ export function ReasoningDisclosure({
       ) : null}
     </div>
   );
-}
+});
 
 function formatDuration(tool: ToolActivity): string {
   if (tool.completedAt === null) return '';

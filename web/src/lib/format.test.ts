@@ -19,20 +19,25 @@ describe('conversation dates', () => {
   });
 });
 
+function divider(iso: string, timezone: string, now: Date): string {
+  return formatDayDivider(
+    iso,
+    conversationDateKey(iso, timezone),
+    conversationDateKey(now.toISOString(), timezone),
+    timezone,
+  );
+}
+
 describe('formatDayDivider', () => {
   const now = new Date('2026-07-25T12:00:00.000Z');
 
   it('names today and yesterday relative to the viewer', () => {
-    expect(formatDayDivider('2026-07-25T08:00:00.000Z', 'UTC', now)).toBe(
-      'Today',
-    );
-    expect(formatDayDivider('2026-07-24T23:59:00.000Z', 'UTC', now)).toBe(
-      'Yesterday',
-    );
+    expect(divider('2026-07-25T08:00:00.000Z', 'UTC', now)).toBe('Today');
+    expect(divider('2026-07-24T23:59:00.000Z', 'UTC', now)).toBe('Yesterday');
   });
 
   it('falls back to the full date beyond yesterday', () => {
-    expect(formatDayDivider('2026-07-20T08:00:00.000Z', 'UTC', now)).toContain(
+    expect(divider('2026-07-20T08:00:00.000Z', 'UTC', now)).toContain(
       'July 20, 2026',
     );
   });
@@ -44,16 +49,14 @@ describe('formatDayDivider', () => {
   it('decides today and yesterday in the same timezone it groups by', () => {
     const instant = '2026-07-25T02:30:00.000Z';
 
-    expect(formatDayDivider(instant, 'UTC', now)).toBe('Today');
-    expect(formatDayDivider(instant, 'America/New_York', now)).toBe(
-      'Yesterday',
-    );
+    expect(divider(instant, 'UTC', now)).toBe('Today');
+    expect(divider(instant, 'America/New_York', now)).toBe('Yesterday');
   });
 
   it('crosses a year boundary without arithmetic drift', () => {
     const newYear = new Date('2027-01-01T12:00:00.000Z');
 
-    expect(formatDayDivider('2026-12-31T20:00:00.000Z', 'UTC', newYear)).toBe(
+    expect(divider('2026-12-31T20:00:00.000Z', 'UTC', newYear)).toBe(
       'Yesterday',
     );
   });
@@ -61,14 +64,14 @@ describe('formatDayDivider', () => {
 
 it('uses the previous calendar day even when the DST day is shorter or longer', () => {
   expect(
-    formatDayDivider(
+    divider(
       '2026-03-08T16:00:00Z',
       'America/New_York',
       new Date('2026-03-09T04:30:00Z'),
     ),
   ).toBe('Yesterday');
   expect(
-    formatDayDivider(
+    divider(
       '2026-10-31T16:00:00Z',
       'America/New_York',
       new Date('2026-11-02T04:30:00Z'),

@@ -17,9 +17,9 @@
   },
   "prompts": {
     "system": "Today is {{date}}.\n\nRespond naturally and stay consistent with the bot, persona, scenario, and conversation context supplied below.\n",
-    "instructions": "Use the labeled bot, persona, instructions, scenario, summary, depth prompt, and post-history sections as context. Do not mention their structural tags unless the user asks about context diagnostics.",
+    "instructions": "Use the tagged sections as context. Do not mention the tags.",
     "postHistory": "",
-    "summarization": "Summarize the supplied committed conversation window for future continuity.\n\nRecord important facts, relationship or state changes, open threads, and promises made. Use the prior leaf only as a continuity anchor; do not restate it unless the new window changes or resolves one of its facts. Be concise and factual."
+    "summarization": "Summarize the transcript for future continuity.\n\nRecord important facts, relationship or state changes, open threads, and promises made. When a previous summary is present, treat it as what came before: restate it only where the transcript changes or resolves one of its facts. Be concise and factual."
   },
   "context": {
     "thresholdTokens": 10000,

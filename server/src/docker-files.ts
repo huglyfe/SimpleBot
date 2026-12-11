@@ -88,14 +88,33 @@ async function checked(
   return result.stdout;
 }
 
+const UTF8_DECODER = new TextDecoder('utf-8', {
+  fatal: true,
+  ignoreBOM: true,
+});
+const offsetSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(Number.MAX_SAFE_INTEGER)
+  .default(1);
+const readLimitSchema = z.number().int().min(1).max(1000).default(200);
+const contentSchema = z.string().max(FILE_BYTES);
+const oldTextSchema = z.string().min(1).max(FILE_BYTES);
+const patternSchema = z
+  .string()
+  .min(1)
+  .max(1000)
+  .refine((value) => !value.includes('\0'));
+const targetSchema = z.enum(['files', 'content']).default('content');
+const searchLimitSchema = z.number().int().min(1).max(1000).default(50);
+
 function text(bytes: Buffer): string {
   if (bytes.length > FILE_BYTES)
     throw new Error('File exceeds the 1 MiB text limit.');
   if (bytes.includes(0)) throw new Error('File is not UTF-8 text.');
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      bytes,
-    );
+    return UTF8_DECODER.decode(bytes);
   } catch {
     throw new Error('File is not UTF-8 text.');
   }
@@ -114,7 +133,10 @@ async function write(
   content: string,
   expectedHash?: string,
 ): Promise<string> {
-  text(Buffer.from(content));
+  const byteLength = Buffer.byteLength(content);
+  if (byteLength > FILE_BYTES)
+    throw new Error('File exceeds the 1 MiB text limit.');
+  if (content.includes('\0')) throw new Error('File is not UTF-8 text.');
   const parent = path.slice(0, path.lastIndexOf('/')) || '/';
   await checked(
     run,
@@ -130,7 +152,7 @@ mv -fT -- "$tmp" "$p"
 trap - EXIT HUP INT TERM`,
     content,
   );
-  return `Wrote ${path} (${String(Buffer.byteLength(content))} bytes).`;
+  return `Wrote ${path} (${String(byteLength)} bytes).`;
 }
 
 export async function runFileTool(
@@ -141,20 +163,8 @@ export async function runFileTool(
   const path = pathSchema.parse(args.path);
   switch (operation) {
     case 'read_file': {
-      const offset = z
-        .number()
-        .int()
-        .min(1)
-        .max(Number.MAX_SAFE_INTEGER)
-        .default(1)
-        .parse(args.offset);
-      const limit = z
-        .number()
-        .int()
-        .min(1)
-        .max(1000)
-        .default(200)
-        .parse(args.limit);
+      const offset = offsetSchema.parse(args.offset);
+      const limit = readLimitSchema.parse(args.limit);
       const source = text(await read(run, path));
       if (source === '') return 'Empty file.';
       const lines = source.split('\n');
@@ -171,10 +181,10 @@ export async function runFileTool(
       );
     }
     case 'write_file':
-      return write(run, path, z.string().max(FILE_BYTES).parse(args.content));
+      return write(run, path, contentSchema.parse(args.content));
     case 'edit_file': {
-      const oldText = z.string().min(1).max(FILE_BYTES).parse(args.old_text);
-      const newText = z.string().max(FILE_BYTES).parse(args.new_text);
+      const oldText = oldTextSchema.parse(args.old_text);
+      const newText = contentSchema.parse(args.new_text);
       const bytes = await read(run, path);
       const source = text(bytes);
       const index = source.indexOf(oldText);
@@ -190,23 +200,9 @@ export async function runFileTool(
       return `Updated ${path} (1 replacement).`;
     }
     case 'search_files': {
-      const pattern = z
-        .string()
-        .min(1)
-        .max(1000)
-        .refine((value) => !value.includes('\0'))
-        .parse(args.pattern);
-      const target = z
-        .enum(['files', 'content'])
-        .default('content')
-        .parse(args.target);
-      const limit = z
-        .number()
-        .int()
-        .min(1)
-        .max(1000)
-        .default(50)
-        .parse(args.limit);
+      const pattern = patternSchema.parse(args.pattern);
+      const target = targetSchema.parse(args.target);
+      const limit = searchLimitSchema.parse(args.limit);
       const command =
         target === 'files'
           ? `rg --files -g ${quoteShell(pattern)} -- ${quoteShell(path)}`

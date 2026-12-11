@@ -80,12 +80,9 @@ export function createApp(
     const secure = request.protocol === 'https';
     const token = readAuthCookie(request.headers.cookie, secure);
     if (token !== undefined) {
-      const { value } = await options.authored.readConfig();
-      const renewed = options.auth.renew(
-        token,
-        now(),
-        value.application.browserLoginExpiryDays,
-      );
+      const { browserLoginExpiryDays } =
+        await options.authored.readApplication();
+      const renewed = options.auth.renew(token, now(), browserLoginExpiryDays);
       if (renewed !== null) {
         reply.header(
           'set-cookie',

@@ -10,8 +10,8 @@
 class Simplebot < Formula
   desc "Self-hosted conversation engine with persistent context"
   homepage "https://github.com/huglyfe/simplebot"
-  url "https://registry.npmjs.org/@huglyfe/simplebot/-/simplebot-0.1.0-alpha.4.tgz"
-  sha256 "31f52850c3a3cf6a14850e1f2595fcf48ec19b332ab0f2e9de53366c07ddf366"
+  url "https://registry.npmjs.org/@huglyfe/simplebot/-/simplebot-0.1.0-alpha.5.tgz"
+  sha256 "889decea20bbe2498cafa89090a35b3691067772fc60cb217348ad18871a8d5f"
   license "Apache-2.0"
 
   depends_on "python" => :build

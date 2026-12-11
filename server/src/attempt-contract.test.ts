@@ -27,7 +27,7 @@ import {
   streamAttempt,
 } from './test-helper.js';
 
-test('a blank schedule name returns an error to the model before it can propose an effect', async (context) => {
+test('an invalid schedule name or cron expression returns an error to the model before proposing an effect', async (context) => {
   const fixture = await createTestFixture();
   context.after(() => disposeTestFixture(fixture));
   fixture.faux.setResponses([
@@ -38,14 +38,24 @@ test('a blank schedule name returns an error to the model before it can propose 
           expression: '0 9 * * *',
           prompt: 'Check in.',
         }),
+        fauxToolCall('system__schedule_set', {
+          name: 'Check in',
+          expression: 'not a cron',
+          prompt: 'Check in.',
+        }),
       ],
       { stopReason: 'toolUse' },
     ),
     (input) => {
-      const result = input.messages.at(-1);
+      const results = input.messages.slice(-2);
+      const allErrored =
+        results.length === 2 &&
+        results.every(
+          (message) => message.role === 'toolResult' && message.isError,
+        );
       return fauxAssistantMessage(
-        result?.role === 'toolResult' && result.isError
-          ? 'Please give the schedule a name.'
+        allErrored
+          ? 'Please give a valid schedule name and cron expression.'
           : 'Schedule proposed.',
       );
     },
@@ -59,7 +69,10 @@ test('a blank schedule name returns an error to the model before it can propose 
     }),
   );
   const { variant } = finalAssistant(await projection(address, session));
-  assert.equal(variant.source, 'Please give the schedule a name.');
+  assert.equal(
+    variant.source,
+    'Please give a valid schedule name and cron expression.',
+  );
   assert.deepEqual(variant.effects, []);
 });
 

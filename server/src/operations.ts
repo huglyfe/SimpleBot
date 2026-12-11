@@ -9,11 +9,12 @@ import {
   cp,
   lstat,
   mkdir,
+  mkdtemp,
   readFile,
   readdir,
   rename,
   rm,
-  mkdtemp,
+  rmdir,
   unlink,
   writeFile,
 } from 'node:fs/promises';
@@ -125,17 +126,34 @@ export async function restoreBackup(
   path: string,
   freshRoot: string,
 ): Promise<void> {
+  const sourcePayload = join(resolve(path), 'payload');
+  if (!(await lstat(sourcePayload)).isDirectory())
+    throw new Error('Backup payload must be a directory');
   const target = resolve(freshRoot);
   await assertAbsent(target);
   await mkdir(dirname(target), { recursive: true });
   const stage = await mkdtemp(`${target}.`);
+  let claimed = false;
   try {
     // The private stage owns its mode, regardless of the payload directory's mode.
-    await cp(join(resolve(path), 'payload'), stage, { recursive: true });
+    await cp(sourcePayload, stage, { recursive: true });
     await verifyBackup(path, stage);
-    await assertAbsent(target);
+    // Claim the destination exclusively after verification so an existing empty
+    // directory is refused and the destination is never exposed unverified.
+    try {
+      await mkdir(target, { mode: 0o700 });
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'EEXIST')
+        throw new Error(`Destination already exists: ${target}`, {
+          cause: error,
+        });
+      throw error;
+    }
+    claimed = true;
     await rename(stage, target);
+    claimed = false;
   } catch (error) {
+    if (claimed) await rmdir(target).catch(() => undefined);
     await rm(stage, { recursive: true, force: true });
     throw error;
   }

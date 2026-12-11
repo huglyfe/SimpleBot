@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react';
 import { CheckIcon, CloseIcon, SearchIcon } from '../../icons.js';
 import { filterFuzzy } from '../../lib/fuzzy.js';
 import { errorMessage } from '../../lib/errorMessage.js';
@@ -48,36 +54,43 @@ export function SearchPicker({
   }, [open, pending]);
   const input = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
-  const available =
-    value !== null && !selected
-      ? [
-          {
-            value,
-            label: fallbackLabel ?? value,
-            detail: 'Saved selection · not in catalog',
-          },
-          ...options,
-        ]
-      : options;
-  const filtered = open
-    ? filterFuzzy(available, query, (option) => [
-        option.label,
-        option.detail ?? '',
-      ])
-    : [];
-  // Put the saved selection first on open; searching always uses relevance order.
-  const shown = query.trim()
-    ? filtered
-    : filtered.toSorted(
-        (a, b) => Number(b.value === value) - Number(a.value === value),
-      );
-  const choices = [
-    ...shown,
-    ...(open && query.trim()
-      ? (customOptions?.(query.trim()) ?? [])
-      : []
-    ).filter((option) => !shown.some((entry) => entry.value === option.value)),
-  ];
+  const available = useMemo(
+    () =>
+      value !== null && !selected
+        ? [
+            {
+              value,
+              label: fallbackLabel ?? value,
+              detail: 'Saved selection · not in catalog',
+            },
+            ...options,
+          ]
+        : options,
+    [fallbackLabel, options, selected, value],
+  );
+  const shown = useMemo(() => {
+    if (!open) return [];
+    const filtered = filterFuzzy(available, query, (option) => [
+      option.label,
+      option.detail ?? '',
+    ]);
+    // Put the saved selection first on open; searching always uses relevance order.
+    return query.trim()
+      ? filtered
+      : filtered.toSorted(
+          (a, b) => Number(b.value === value) - Number(a.value === value),
+        );
+  }, [available, open, query, value]);
+  const choices = useMemo(() => {
+    const trimmed = query.trim();
+    const custom = open && trimmed ? (customOptions?.(trimmed) ?? []) : [];
+    if (custom.length === 0) return shown;
+    const shownValues = new Set(shown.map((entry) => entry.value));
+    return [
+      ...shown,
+      ...custom.filter((option) => !shownValues.has(option.value)),
+    ];
+  }, [customOptions, open, query, shown]);
   function close(): void {
     if (pending) return;
     setOpen(false);

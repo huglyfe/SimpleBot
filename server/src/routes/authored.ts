@@ -1,7 +1,6 @@
 /** Character cards, bot config, artwork, PNG import, and presets. */
 
 import { listSkills, readSkill, writeSkill, deleteSkill } from '../skills.js';
-import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import {
   authoredDocumentWriteSchema,
@@ -103,13 +102,17 @@ export function registerAuthoredRoutes(
 
   app.get('/api/bots/:botSlug/avatar', async (request, reply) => {
     const { botSlug } = request.params as { botSlug: string };
-    const artwork = await ctx.authored.avatar(botSlug);
+    const artwork = await ctx.authored.readAvatar(
+      botSlug,
+      request.headers['if-none-match'],
+    );
     if (artwork === null)
       return reply.code(404).send({ error: 'No bot artwork' });
-    return reply
-      .type('image/png')
-      .header('cache-control', 'no-cache')
-      .send(await readFile(artwork.path));
+    reply
+      .header('cache-control', 'private, no-cache')
+      .header('etag', artwork.etag);
+    if (artwork.data === null) return reply.code(304).send();
+    return reply.type('image/png').send(artwork.data);
   });
 
   app.put(
@@ -129,11 +132,7 @@ export function registerAuthoredRoutes(
   app.delete('/api/presets/:presetSlug', async (request) => {
     const { presetSlug } = request.params as { presetSlug: string };
     const body = revisionRequestSchema.parse(request.body);
-    if (
-      ctx.storage
-        .listSessions()
-        .some((session) => session.presetSlug === presetSlug)
-    )
+    if (ctx.storage.hasSessionUsingPreset(presetSlug))
       throw new AuthoredConflictError('Preset is used by a conversation');
     ctx.authored.deletePreset(presetSlug, body.expectedRevision);
     return { presets: await ctx.authored.listPresets() };

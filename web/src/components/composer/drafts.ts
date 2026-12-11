@@ -1,3 +1,4 @@
+import { CLIENT_NAMESPACE } from '@simplebot/shared';
 import { readStorage, writeStorage } from '../../lib/storage.js';
 
 export interface ComposerDraft {
@@ -15,7 +16,10 @@ const drafts = new Map<string, ComposerDraft>();
 export function getDraft(sessionId: string): ComposerDraft | undefined {
   const current = drafts.get(sessionId);
   if (current) return current;
-  const draft = readStorage(`simplebot:draft:${sessionId}`, 'sessionStorage');
+  const draft = readStorage(
+    `${CLIENT_NAMESPACE}:draft:${sessionId}`,
+    'sessionStorage',
+  );
   return draft ? { draft, files: [] } : undefined;
 }
 
@@ -24,7 +28,11 @@ export function saveDraft(
   draft: string,
   files: File[],
 ): void {
-  writeStorage(`simplebot:draft:${sessionId}`, draft || null, 'sessionStorage');
+  writeStorage(
+    `${CLIENT_NAMESPACE}:draft:${sessionId}`,
+    draft || null,
+    'sessionStorage',
+  );
   if (draft.length === 0 && files.length === 0) drafts.delete(sessionId);
   else drafts.set(sessionId, { draft, files });
 }

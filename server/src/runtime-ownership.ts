@@ -6,8 +6,10 @@ import { tryLock } from 'fs-native-extensions';
 /** The OS owns the lock; the empty file stays so every start locks the same inode. */
 export async function acquireRuntimeOwnership(
   databasePath: string,
+  options: { createDirectory?: boolean } = {},
 ): Promise<() => void> {
-  await mkdir(dirname(databasePath), { recursive: true });
+  if (options.createDirectory ?? true)
+    await mkdir(dirname(databasePath), { recursive: true });
   const fd = openSync(`${databasePath}.runtime-lock`, 'a+', 0o600);
   try {
     if (!tryLock(fd))

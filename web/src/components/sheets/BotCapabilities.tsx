@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import {
   capabilityIdentity,
   type BotCapability,
@@ -91,11 +91,25 @@ export function BotCapabilities({
   value: BotCapability[];
   onChange: (value: BotCapability[]) => void;
 }) {
-  const known = new Set((catalog?.capabilities ?? []).map(capabilityIdentity));
-  const selectedKeys = new Set(value.map(capabilityIdentity));
-  const unknown = value
-    .filter((capability) => capability.kind !== 'memory')
-    .filter((capability) => !known.has(capabilityIdentity(capability)));
+  const known = useMemo(
+    () => new Set((catalog?.capabilities ?? []).map(capabilityIdentity)),
+    [catalog],
+  );
+  const groups = useMemo(
+    () => (catalog === null ? [] : capabilityGroups(catalog)),
+    [catalog],
+  );
+  const selectedKeys = useMemo(
+    () => new Set(value.map(capabilityIdentity)),
+    [value],
+  );
+  const unknown = useMemo(
+    () =>
+      value
+        .filter((capability) => capability.kind !== 'memory')
+        .filter((capability) => !known.has(capabilityIdentity(capability))),
+    [known, value],
+  );
 
   function toggleCapability(capability: BotCapability, enabled: boolean): void {
     const target = capabilityIdentity(capability);
@@ -127,7 +141,7 @@ export function BotCapabilities({
         <p className="muted">Loading capability catalog…</p>
       ) : (
         <div className="capability-groups">
-          {capabilityGroups(catalog).map((group) => (
+          {groups.map((group) => (
             <CapabilityGroup
               key={group.key}
               label={group.label}
